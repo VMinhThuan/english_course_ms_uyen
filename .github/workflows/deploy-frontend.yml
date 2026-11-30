@@ -64,6 +64,7 @@ jobs:
       - name: Build production bundle
         env:
           VITE_API_URL: https://api.msuyenclass.vn/api/v1
+          VITE_ENABLE_STUDENT_MONITORING: 'true'
         run: npm run build
 
       - name: Verify build artifacts & .htaccess
