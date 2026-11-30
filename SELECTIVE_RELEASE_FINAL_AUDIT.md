@@ -33,7 +33,7 @@ git diff --stat dbc76c0 e5c355d
 79 files changed, 7821 insertions(+), 187 deletions(-)
 ```
 
-After the approved remediation and audit documents, `origin/main..HEAD` is **85 files**, **8,606 additions**, and **266 deletions**. The increase is the six new remediation/report files; the package line-ending normalization is mechanical.
+After the approved remediation and audit documents, `origin/main..HEAD` is **85 files**, **8,620 additions**, and **266 deletions**. The increase is the six new remediation/report files; the package line-ending normalization is mechanical.
 
 `git status`, `git fetch origin`, `git diff --name-status`, full diff, commit log, and `git diff --check` were run. The committed release contains CRLF warnings in some changed hunks; the remediation normalizes only `backend/package.json`. The working tree is clean and the staged remediation diff passed `git diff --check`. The broader `git diff --check origin/main HEAD` still reports inherited CRLF warnings in pre-existing release files; no logic or UI change is associated with those warnings.
 
