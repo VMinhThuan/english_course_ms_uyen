@@ -11,6 +11,7 @@ import StudentPresence from '../models/StudentPresence.js';
 import StudentDailyStudy from '../models/StudentDailyStudy.js';
 import ExerciseSubmission from '../models/ExerciseSubmission.js';
 import { getHoChiMinhDateKey, getHoChiMinhDateKeyOffset, getHoChiMinhWeekDateRange } from '../services/studentTracking.js';
+import { getLegacyStandardExerciseAttempts } from '../services/legacyExerciseHistory.js';
 
 const isObjectId = (value) => typeof value === 'string' && /^[\da-f]{24}$/i.test(value);
 const toObjectId = (value) => new mongoose.Types.ObjectId(value);
@@ -975,15 +976,20 @@ export const getLearningStudentExerciseSubmissions = async (req, res, next) => {
       return res.status(404).json({ status: 'error', code: 'STUDENT_NOT_FOUND', message: 'Không tìm thấy thông tin học viên.' });
     }
 
-    const submissions = await ExerciseSubmission.find({ student: studentId })
-      .sort({ submittedAt: -1, _id: -1 })
-      .lean();
+    const [submissions, legacyAttempts] = await Promise.all([
+      ExerciseSubmission.find({ student: studentId })
+        .sort({ submittedAt: -1, _id: -1 })
+        .lean(),
+      getLegacyStandardExerciseAttempts(studentId),
+    ]);
 
     return res.json({
       status: 'success',
       data: {
         submissions,
         total: submissions.length,
+        legacyAttempts,
+        legacyAttemptTotal: legacyAttempts.length,
       },
     });
   } catch (error) {

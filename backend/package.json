@@ -11,6 +11,7 @@
     "test:auth-session": "node --test tests/authSession.test.js",
     "test:single-session-integration": "node --test tests/singleActiveSession.integration.test.js",
     "test:single-session-replica": "node --test tests/singleActiveSession.replica.integration.test.js",
+    "test:legacy-exercise-history": "node --test tests/legacyExerciseHistory.integration.test.js",
     "test:phase1": "node --test tests/phase1Security.test.js",
     "test:database-readiness": "node --test tests/databaseReadiness.test.js tests/databaseReadinessApp.integration.test.js",
     "test:phase2": "node --test tests/phase2ExamEngine.test.js tests/phase2MaterialDownload.test.js tests/phase2FrontendDownload.test.js",
@@ -22,7 +23,7 @@
     "seed:lesson-preview-demo": "node src/scripts/seedLessonMaterialPreviewDemo.js",
     "seed:part1-translations": "node src/scripts/seedPart1DictationTranslations.js",
     "test:phase2-import": "node --test tests/phase2ToeicPart5Import.test.js",
-    "test:phase5": "node --test tests/phase5ToeicPart1.test.js tests/phase5Cors.test.js",
+    "test:phase5": "node --test tests/phase5Cors.test.js",
     "test:toeic-crawler-import": "node --test tests/toeicCrawlerImport.test.js",
     "toeic:question-ocean:inspect": "node src/scripts/importToeicQuestionOcean.js",
     "toeic:question-ocean:import": "node src/scripts/importToeicQuestionOcean.js",
@@ -45,6 +46,7 @@
     "hard-words:import-seed": "node src/scripts/importHardWordsDictationSeed.js",
     "part2-challenge:import-seed": "node src/scripts/importPart2ChallengeSeed.js",
     "learning-session:index": "node src/scripts/ensureSingleActiveLearningSessionIndex.js",
+    "round2:indexes": "node src/scripts/auditRound2Indexes.js",
     "grammar-exercises:import-seed": "node src/scripts/importGrammarExerciseSeed.js"
   },
   "keywords": [

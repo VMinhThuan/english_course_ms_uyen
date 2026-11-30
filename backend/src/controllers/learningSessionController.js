@@ -109,7 +109,7 @@ export const sendStudentActivityHeartbeat = async (req, res, next) => {
 export const startSession = async (req, res, next) => {
   try {
     const studentId = req.user._id;
-    const { lessonId: rawLessonId, courseId: rawCourseId } = req.body || {};
+    const { lessonId: rawLessonId } = req.body || {};
 
     const targetLessonId = rawLessonId || req.body?.lesson;
     if (!targetLessonId || !isObjectId(String(targetLessonId))) {
@@ -188,8 +188,6 @@ export const startSession = async (req, res, next) => {
       authSessionId: req.authSessionId || null,
       course: courseObjectId,
       lesson: lessonObjectId,
-      activityType: 'lesson',
-      activityId: typeof rawLessonId === 'string' ? rawLessonId.trim().slice(0, 160) : null,
       timezone: 'Asia/Ho_Chi_Minh',
       startedAt: now,
       lastHeartbeatAt: now,

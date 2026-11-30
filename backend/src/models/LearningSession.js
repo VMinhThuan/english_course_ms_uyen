@@ -43,17 +43,6 @@ const learningSessionSchema = new mongoose.Schema(
       ref: 'Lesson',
       index: true,
     },
-    activityType: {
-      type: String,
-      enum: ['lesson', 'vocabulary', 'listening', 'exercise', 'quiz', 'interactive', 'mini_game', 'assessment'],
-      default: 'lesson',
-      index: true,
-    },
-    activityId: {
-      type: String,
-      default: null,
-      index: true,
-    },
     timezone: {
       type: String,
       default: 'Asia/Ho_Chi_Minh',
@@ -76,10 +65,6 @@ const learningSessionSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
-    },
-    startupCreditGranted: {
-      type: Boolean,
-      default: false,
     },
     status: {
       type: String,
