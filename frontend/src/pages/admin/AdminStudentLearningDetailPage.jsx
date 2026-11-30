@@ -40,6 +40,18 @@ const formatDateOnly = (value) => {
   }
 };
 
+const formatDateKey = (value) => {
+  if (!value) return 'chưa xác định';
+  try {
+    return new Intl.DateTimeFormat('vi-VN', {
+      dateStyle: 'medium',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }).format(new Date(`${value}T12:00:00+07:00`));
+  } catch {
+    return value;
+  }
+};
+
 const formatLessonDuration = (totalSeconds) => {
   const seconds = Math.max(0, Number(totalSeconds) || 0);
   if (seconds < 60) return `${seconds} giây`;
@@ -280,11 +292,12 @@ export default function AdminStudentLearningDetailPage() {
       {/* Learning Overview KPI Cards (Section 3.B) */}
       <section className="monitoring-kpi-grid monitoring-kpi-grid--detail" aria-label="Tổng quan học tập">
         <div className="kpi-card">
-          <span className="kpi-card-label">Tổng thời gian học</span>
+          <span className="kpi-card-label">Thời gian đã ghi nhận</span>
           <strong className="kpi-card-value" style={{ fontSize: '20px' }}>
-            {formatDuration(learningOverview.totalLearningSeconds)}
+            {formatDuration(learningOverview.recordedLearningSeconds ?? learningOverview.totalLearningSeconds)}
           </strong>
-          <span className="kpi-card-sub">Thời gian tích lũy thực</span>
+          <span className="kpi-card-sub">StudentDailyStudy · từ {formatDateKey(learningOverview.trackingCoverageFrom)}</span>
+          {Number(learningOverview.legacyEstimatedLearningSeconds) > 0 && <small className="monitoring-legacy-note">Lịch sử cũ ước tính: {formatDuration(learningOverview.legacyEstimatedLearningSeconds)} · không cộng vào tổng</small>}
         </div>
 
         <div className="kpi-card">

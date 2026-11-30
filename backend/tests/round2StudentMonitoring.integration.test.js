@@ -12,6 +12,7 @@ import adminRoutes from '../src/routes/adminRoutes.js';
 import adminLearningRoutes from '../src/routes/adminLearningRoutes.js';
 import learningSessionRoutes from '../src/routes/learningSessionRoutes.js';
 import progressRoutes from '../src/routes/progressRoutes.js';
+import { splitStudentActivityCredit } from '../src/controllers/learningSessionController.js';
 
 import User from '../src/models/User.js';
 import Course from '../src/models/Course.js';
@@ -22,6 +23,9 @@ import LearningSession from '../src/models/LearningSession.js';
 import LearningActivity from '../src/models/LearningActivity.js';
 import Assessment from '../src/models/Assessment.js';
 import Attempt from '../src/models/Attempt.js';
+import StudentDailyStudy from '../src/models/StudentDailyStudy.js';
+import StudentPresence from '../src/models/StudentPresence.js';
+import { getHoChiMinhDateKey, getHoChiMinhDateKeyOffset, getHoChiMinhWeekDateRange } from '../src/services/studentTracking.js';
 
 const dbName = `round2_test_${randomUUID().replaceAll('-', '')}`;
 let mongoServer;
@@ -68,7 +72,7 @@ test('Round 2 Student Learning Monitoring Suite', async (t) => {
     await Promise.all([
       User.init(), Course.init(), Lesson.init(), Enrollment.init(),
       LearningProgress.init(), LearningSession.init(), LearningActivity.init(),
-      Assessment.init(), Attempt.init(),
+      Assessment.init(), Attempt.init(), StudentDailyStudy.init(), StudentPresence.init(),
     ]);
 
     process.env.JWT_SECRET = `round2-test-jwt-${randomUUID()}`;
@@ -144,6 +148,14 @@ test('Round 2 Student Learning Monitoring Suite', async (t) => {
     }
   });
 
+  await t.test('StudentDailyStudy splits a heartbeat across the Asia/Ho_Chi_Minh day boundary', async () => {
+    const segments = splitStudentActivityCredit(new Date('2026-12-01T00:00:05+07:00'), 15);
+    assert.deepEqual(segments, [
+      { dateKey: '2026-11-30', seconds: 10 },
+      { dateKey: '2026-12-01', seconds: 5 },
+    ]);
+  });
+
   await t.test('Session tracking: Student starts session, sends heartbeats with server clamping, and ends session', async () => {
     // 1. Start session
     const startRes = await request('/api/v1/learning/sessions/start', {
@@ -209,6 +221,17 @@ test('Round 2 Student Learning Monitoring Suite', async (t) => {
     // Check LearningProgress accumulated duration
     const updatedProgress = await LearningProgress.findOne({ student: studentA._id, lesson: lessonOne._id });
     assert.equal(updatedProgress.totalActiveSeconds, closedSession.accumulatedActiveSeconds);
+
+    // Daily-study is the reporting ledger for global activity heartbeats. It can
+    // legitimately be ahead of the lesson session ledger; reporting must not
+    // show a smaller all-time total than today's recorded study.
+    const todayKey = getHoChiMinhDateKey();
+    await StudentDailyStudy.create([
+      { _id: `${studentA._id}:${todayKey}`, student: studentA._id, dateKey: todayKey, activeSeconds: 120 },
+      { _id: `${studentA._id}:${getHoChiMinhDateKeyOffset(1)}`, student: studentA._id, dateKey: getHoChiMinhDateKeyOffset(1), activeSeconds: 60 },
+      { _id: `${studentA._id}:${getHoChiMinhDateKeyOffset(31)}`, student: studentA._id, dateKey: getHoChiMinhDateKeyOffset(31), activeSeconds: 300 },
+    ]);
+    await StudentPresence.create({ _id: studentA._id, lastSeenAt: new Date(), lastActiveAt: new Date() });
   });
 
   await t.test('Lesson completion flow: marks lesson completed and logs activity', async () => {
@@ -272,11 +295,46 @@ test('Round 2 Student Learning Monitoring Suite', async (t) => {
     assert.equal(stA.totalLessons, 3);
     assert.equal(stA.progressPercentage, 33);
     assert.ok(stA.totalLearningSeconds > 0);
+    assert.equal(stA.studyTodaySeconds, 120);
+    const { weekStartDateKey } = getHoChiMinhWeekDateRange();
+    const yesterdayKey = getHoChiMinhDateKeyOffset(1);
+    const expectedWeekSeconds = yesterdayKey >= weekStartDateKey ? 180 : 120;
+    assert.equal(stA.periodStudySeconds, expectedWeekSeconds);
+    assert.ok(stA.totalLearningSeconds >= 180);
+    assert.equal(stA.rank, 1);
+    assert.equal(stA.recordedLearningSeconds, 480);
+    assert.equal(stA.totalLearningSeconds, stA.recordedLearningSeconds);
+    assert.ok(stA.legacyEstimatedLearningSeconds > 0);
+    assert.equal(stA.timeDataQuality, 'CANONICAL_AND_LEGACY_OVERLAP_UNKNOWN');
 
     const stB = resAll.json.data.students.find((s) => s.email === 'studentb@r2.test');
     assert.ok(stB);
     assert.equal(stB.learningStatus, 'NOT_STARTED');
     assert.equal(stB.completedLessons, 0);
+    assert.equal(stB.periodStudySeconds, 0);
+    assert.equal(stB.recordedLearningSeconds, 0);
+    assert.equal(stB.legacyEstimatedLearningSeconds, 0);
+    assert.equal(stB.timeDataQuality, 'NO_DATA');
+
+    // Rank is global and stable across pages, including zero-study students.
+    const secondPage = await request('/api/v1/admin/learning/students?page=2&limit=1&period=week', { token: adminToken });
+    assert.equal(secondPage.json.data.students.length, 1);
+    assert.equal(secondPage.json.data.students[0].email, 'studentb@r2.test');
+    assert.equal(secondPage.json.data.students[0].rank, 2);
+
+    const activeOnly = await request('/api/v1/admin/learning/students?activityStatus=active&limit=all', { token: adminToken });
+    assert.equal(activeOnly.json.data.students.length, 1);
+    assert.equal(activeOnly.json.data.students[0].email, 'studenta@r2.test');
+
+    const todayOnly = await request('/api/v1/admin/learning/students?period=today&sort=study_desc', { token: adminToken });
+    assert.equal(todayOnly.json.data.students[0].studyTodaySeconds, 120);
+
+    const allTime = await request('/api/v1/admin/learning/students?period=all', { token: adminToken });
+    assert.equal(allTime.json.data.students[0].totalLearningSeconds, 480);
+
+    const cappedAll = await request('/api/v1/admin/learning/students?limit=all', { token: adminToken });
+    assert.equal(cappedAll.json.data.pagination.truncated, false);
+    assert.equal(cappedAll.json.data.pagination.maxAll, 1000);
 
     // Filter by status: in_progress
     const resFilter = await request('/api/v1/admin/learning/students?status=in_progress', { token: adminToken });
@@ -287,6 +345,85 @@ test('Round 2 Student Learning Monitoring Suite', async (t) => {
     const resSearch = await request('/api/v1/admin/learning/students?search=Trần Thị', { token: adminToken });
     assert.equal(resSearch.json.data.students.length, 1);
     assert.equal(resSearch.json.data.students[0].email, 'studentb@r2.test');
+
+    // Concurrent tabs/retries must result in at most one canonical credit window.
+    const canonicalOnlyStudent = await User.create({
+      email: 'canonical-only@r2.test',
+      password: 'password123',
+      fullName: 'Canonical Only',
+      username: 'canonicalonly',
+      role: 'student',
+      status: 'active',
+      isActive: true,
+    });
+    const canonicalToken = jwt.sign({ userId: canonicalOnlyStudent._id }, process.env.JWT_SECRET, { expiresIn: '1h' });
+    const concurrentHeartbeats = await Promise.all([
+      request('/api/v1/learning/sessions/activity-heartbeat', {
+        method: 'POST', token: canonicalToken, body: { activeSeconds: 15, isActive: true, route: '/student/dashboard', heartbeatId: 'canonical-retry-1' },
+      }),
+      request('/api/v1/learning/sessions/activity-heartbeat', {
+        method: 'POST', token: canonicalToken, body: { activeSeconds: 15, isActive: true, route: '/student/dashboard', heartbeatId: 'canonical-retry-1' },
+      }),
+    ]);
+    assert.ok(concurrentHeartbeats.every((response) => response.response.status === 200));
+    const canonicalOnlyRows = await StudentDailyStudy.find({ student: canonicalOnlyStudent._id }).lean();
+    assert.equal(canonicalOnlyRows.length, 1);
+    assert.ok(canonicalOnlyRows[0].activeSeconds <= 15);
+    await StudentPresence.updateOne(
+      { _id: canonicalOnlyStudent._id },
+      { $set: { lastCreditedAt: new Date(Date.now() - 20_000) } },
+    );
+    const delayedRetry = await request('/api/v1/learning/sessions/activity-heartbeat', {
+      method: 'POST', token: canonicalToken, body: { activeSeconds: 45, isActive: true, route: '/student/dashboard', heartbeatId: 'canonical-retry-1' },
+    });
+    assert.equal(delayedRetry.response.status, 200);
+    assert.equal(delayedRetry.json.data.addedSeconds, 0);
+
+    const legacyOnlyStudent = await User.create({
+      email: 'legacy-only@r2.test',
+      password: 'password123',
+      fullName: 'Legacy Only',
+      username: 'legacyonly',
+      role: 'student',
+      status: 'active',
+      isActive: true,
+    });
+    await Promise.all([
+      LearningSession.create({
+        student: legacyOnlyStudent._id,
+        course: courseOne._id,
+        lesson: lessonOne._id,
+        status: 'completed',
+        startedAt: new Date('2025-01-01T01:00:00Z'),
+        lastHeartbeatAt: new Date('2025-01-01T01:10:00Z'),
+        endedAt: new Date('2025-01-01T01:10:00Z'),
+        accumulatedActiveSeconds: 90,
+      }),
+      LearningProgress.create({
+        student: legacyOnlyStudent._id,
+        course: courseOne._id,
+        lesson: lessonOne._id,
+        status: 'in_progress',
+        totalActiveSeconds: 90,
+      }),
+    ]);
+    const legacyOnly = await request('/api/v1/admin/learning/students?search=legacy-only&limit=all', { token: adminToken });
+    assert.equal(legacyOnly.response.status, 200);
+    assert.equal(legacyOnly.json.data.students.length, 1);
+    assert.equal(legacyOnly.json.data.students[0].recordedLearningSeconds, 0);
+    assert.equal(legacyOnly.json.data.students[0].totalLearningSeconds, 0);
+    assert.equal(legacyOnly.json.data.students[0].legacyEstimatedLearningSeconds, 90);
+    assert.equal(legacyOnly.json.data.students[0].timeDataQuality, 'LEGACY_ONLY');
+
+    const canonicalOnly = await request('/api/v1/admin/learning/students?search=canonical-only&limit=all', { token: adminToken });
+    assert.equal(canonicalOnly.response.status, 200);
+    assert.equal(canonicalOnly.json.data.students[0].recordedLearningSeconds, canonicalOnlyRows[0].activeSeconds);
+    assert.equal(canonicalOnly.json.data.students[0].legacyEstimatedLearningSeconds, 0);
+    assert.equal(canonicalOnly.json.data.students[0].timeDataQuality, 'CANONICAL');
+
+    const invalidRange = await request('/api/v1/admin/learning/students?period=custom&from=2026-02-30&to=2026-03-01', { token: adminToken });
+    assert.equal(invalidRange.response.status, 400);
+    assert.equal(invalidRange.json.code, 'INVALID_REPORT_RANGE');
   });
 
   await t.test('Admin Learning Student Detail: returns student overview metrics', async () => {
@@ -299,7 +436,10 @@ test('Round 2 Student Learning Monitoring Suite', async (t) => {
     assert.equal(data.learningOverview.completedLessons, 1);
     assert.equal(data.learningOverview.totalLessons, 3);
     assert.equal(data.learningOverview.overallCompletionPercentage, 33);
-    assert.ok(data.learningOverview.totalLearningSeconds > 0);
+    assert.equal(data.learningOverview.totalLearningSeconds, 480);
+    assert.equal(data.learningOverview.recordedLearningSeconds, 480);
+    assert.ok(data.learningOverview.legacyEstimatedLearningSeconds > 0);
+    assert.equal(data.learningOverview.timeDataQuality, 'CANONICAL_AND_LEGACY_OVERLAP_UNKNOWN');
   });
 
   await t.test('Admin Learning Student Progress: returns hierarchy Course → Chapter → Lesson', async () => {

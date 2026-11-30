@@ -27,12 +27,13 @@ export const learningApi = {
     return response.data;
   },
 
-  sendActivityHeartbeat: async ({ activeSeconds = 0, isActive = false, route = '' } = {}) => {
+  sendActivityHeartbeat: async ({ activeSeconds = 0, isActive = false, route = '', heartbeatId = '' } = {}) => {
     const response = await axiosInstance.post('/learning/sessions/activity-heartbeat', {
       activeSeconds,
       isActive,
       route,
-    });
+      heartbeatId,
+    }, heartbeatId ? { headers: { 'Idempotency-Key': heartbeatId } } : undefined);
     return response.data;
   },
 

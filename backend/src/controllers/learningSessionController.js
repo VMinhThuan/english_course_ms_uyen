@@ -24,6 +24,85 @@ const MAX_IDLE_SECONDS = 15 * 60;
 const MAX_STUDENT_ACTIVITY_CREDIT_SECONDS = 15;
 const STUDENT_ACTIVITY_CREDIT_WINDOW_MS = 10 * 1000;
 
+const supportsMongoTransactions = () => {
+  const topologyType = mongoose.connection.getClient?.()?.topology?.description?.type;
+  return ['ReplicaSetWithPrimary', 'ReplicaSetNoPrimary', 'Sharded'].includes(topologyType);
+};
+
+export const splitStudentActivityCredit = (now, activeSeconds) => {
+  const seconds = Math.max(0, Math.floor(Number(activeSeconds) || 0));
+  if (!seconds) return [];
+  const endAt = new Date(now);
+  const startAt = new Date(endAt.getTime() - (seconds * 1000));
+  const startDateKey = getHoChiMinhDateKey(startAt);
+  const endDateKey = getHoChiMinhDateKey(endAt);
+  if (startDateKey === endDateKey) return [{ dateKey: endDateKey, seconds }];
+
+  const midnightAt = new Date(`${endDateKey}T00:00:00+07:00`);
+  const beforeMidnight = Math.max(0, Math.min(seconds, Math.floor((midnightAt.getTime() - startAt.getTime()) / 1000)));
+  return [
+    ...(beforeMidnight > 0 ? [{ dateKey: startDateKey, seconds: beforeMidnight }] : []),
+    ...(seconds - beforeMidnight > 0 ? [{ dateKey: endDateKey, seconds: seconds - beforeMidnight }] : []),
+  ];
+};
+
+const claimAndWriteStudentActivityTransaction = async ({
+  studentId,
+  now,
+  activeSeconds,
+  heartbeatId,
+}) => {
+  let addedSeconds = 0;
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const creditFilter = {
+        _id: studentId,
+        $or: [
+          { lastCreditedAt: null },
+          { lastCreditedAt: { $lte: new Date(now.getTime() - STUDENT_ACTIVITY_CREDIT_WINDOW_MS) } },
+        ],
+        ...(heartbeatId ? { recentActivityHeartbeatIds: { $ne: heartbeatId } } : {}),
+      };
+      const creditUpdate = {
+        $set: { lastCreditedAt: now },
+        ...(heartbeatId ? {
+          $push: {
+            recentActivityHeartbeatIds: { $each: [heartbeatId], $slice: -128 },
+          },
+        } : {}),
+      };
+      const creditClaim = await StudentPresence.findOneAndUpdate(
+        creditFilter,
+        creditUpdate,
+        { new: false, session },
+      ).select('lastCreditedAt').lean();
+
+      if (!creditClaim) return;
+      const elapsedSinceLastCredit = creditClaim.lastCreditedAt
+        ? Math.max(0, Math.floor((now.getTime() - new Date(creditClaim.lastCreditedAt).getTime()) / 1000))
+        : activeSeconds;
+      addedSeconds = Math.min(activeSeconds, elapsedSinceLastCredit);
+      if (!addedSeconds) return;
+
+      for (const segment of splitStudentActivityCredit(now, addedSeconds)) {
+        await StudentDailyStudy.updateOne(
+          { _id: `${studentId}:${segment.dateKey}` },
+          {
+            $inc: { activeSeconds: segment.seconds },
+            $set: { lastActiveAt: now },
+            $setOnInsert: { student: studentId, dateKey: segment.dateKey },
+          },
+          { upsert: true, session },
+        );
+      }
+    });
+    return addedSeconds;
+  } finally {
+    await session.endSession();
+  }
+};
+
 /**
  * @desc    Record student presence and active study time outside lesson sessions
  * @route   POST /api/v1/learning/sessions/activity-heartbeat
@@ -42,6 +121,8 @@ export const sendStudentActivityHeartbeat = async (req, res, next) => {
       ? Math.max(0, Math.min(MAX_STUDENT_ACTIVITY_CREDIT_SECONDS, Math.floor(claimedSeconds)))
       : 0;
     const requestedRoute = typeof req.body?.route === 'string' ? req.body.route.trim().slice(0, 160) : '';
+    const rawHeartbeatId = req.get('Idempotency-Key') || req.body?.heartbeatId || '';
+    const heartbeatId = typeof rawHeartbeatId === 'string' ? rawHeartbeatId.trim().slice(0, 128) : '';
     const route = requestedRoute.startsWith('/student/') || requestedRoute === '/student'
       ? requestedRoute
       : '';
@@ -62,36 +143,91 @@ export const sendStudentActivityHeartbeat = async (req, res, next) => {
 
     let addedSeconds = 0;
     if (activeSeconds > 0) {
-      const creditClaim = await StudentPresence.findOneAndUpdate(
-        {
+      const transactionCapable = supportsMongoTransactions();
+      if (process.env.NODE_ENV === 'production' && !transactionCapable) {
+        return res.status(503).json({
+          status: 'error',
+          code: 'STUDY_LEDGER_TRANSACTION_REQUIRED',
+          message: 'Study time tracking is temporarily unavailable until the database transaction capability is ready.',
+        });
+      }
+      if (transactionCapable) {
+        addedSeconds = await claimAndWriteStudentActivityTransaction({
+          studentId,
+          now,
+          activeSeconds,
+          heartbeatId,
+        });
+      } else {
+        const creditFilter = {
           _id: studentId,
           $or: [
             { lastCreditedAt: null },
             { lastCreditedAt: { $lte: new Date(now.getTime() - STUDENT_ACTIVITY_CREDIT_WINDOW_MS) } },
           ],
-        },
-        { $set: { lastCreditedAt: now } },
-        { new: false },
-      ).select('lastCreditedAt').lean();
+          ...(heartbeatId ? { recentActivityHeartbeatIds: { $ne: heartbeatId } } : {}),
+        };
+        const creditUpdate = {
+          $set: { lastCreditedAt: now },
+          ...(heartbeatId ? {
+            $push: {
+              recentActivityHeartbeatIds: {
+                $each: [heartbeatId],
+                $slice: -128,
+              },
+            },
+          } : {}),
+        };
+        const creditClaim = await StudentPresence.findOneAndUpdate(
+          creditFilter,
+          creditUpdate,
+          { new: false },
+        ).select('lastCreditedAt').lean();
 
-      if (creditClaim) {
-        const elapsedSinceLastCredit = creditClaim.lastCreditedAt
-          ? Math.max(0, Math.floor((now.getTime() - new Date(creditClaim.lastCreditedAt).getTime()) / 1000))
-          : activeSeconds;
-        addedSeconds = Math.min(activeSeconds, elapsedSinceLastCredit);
-      }
+        if (creditClaim) {
+          const elapsedSinceLastCredit = creditClaim.lastCreditedAt
+            ? Math.max(0, Math.floor((now.getTime() - new Date(creditClaim.lastCreditedAt).getTime()) / 1000))
+            : activeSeconds;
+          addedSeconds = Math.min(activeSeconds, elapsedSinceLastCredit);
+        }
 
-      if (creditClaim && addedSeconds > 0) {
-        const dateKey = getHoChiMinhDateKey(now);
-        await StudentDailyStudy.updateOne(
-          { _id: `${studentId}:${dateKey}` },
-          {
-            $inc: { activeSeconds: addedSeconds },
-            $set: { lastActiveAt: now },
-            $setOnInsert: { student: studentId, dateKey },
-          },
-          { upsert: true },
-        );
+        if (creditClaim && addedSeconds > 0) {
+          const creditSegments = splitStudentActivityCredit(now, addedSeconds);
+          const writtenSegments = [];
+          try {
+            for (const segment of creditSegments) {
+              await StudentDailyStudy.updateOne(
+                { _id: `${studentId}:${segment.dateKey}` },
+                {
+                  $inc: { activeSeconds: segment.seconds },
+                  $set: { lastActiveAt: now },
+                  $setOnInsert: { student: studentId, dateKey: segment.dateKey },
+                },
+                { upsert: true },
+              );
+              writtenSegments.push(segment);
+            }
+          } catch (error) {
+            // Do not consume a credit claim when the canonical bucket write
+            // fails; the client can safely retry the same heartbeat.
+            await Promise.all(writtenSegments.map((segment) => StudentDailyStudy.updateOne(
+              { _id: `${studentId}:${segment.dateKey}`, student: studentId },
+              { $inc: { activeSeconds: -segment.seconds } },
+            )));
+            await StudentPresence.updateOne(
+              {
+                _id: studentId,
+                lastCreditedAt: now,
+                ...(heartbeatId ? { recentActivityHeartbeatIds: heartbeatId } : {}),
+              },
+              {
+                $set: { lastCreditedAt: creditClaim.lastCreditedAt || null },
+                ...(heartbeatId ? { $pull: { recentActivityHeartbeatIds: heartbeatId } } : {}),
+              },
+            );
+            throw error;
+          }
+        }
       }
     }
 

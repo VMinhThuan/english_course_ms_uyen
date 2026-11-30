@@ -17,6 +17,16 @@ const isObjectId = (value) => typeof value === 'string' && /^[\da-f]{24}$/i.test
 const toObjectId = (value) => new mongoose.Types.ObjectId(value);
 const PRESENCE_ACTIVE_WINDOW_MS = 45 * 1000;
 const STUDY_REPORT_DAYS = 30;
+const MAX_ALL_STUDENTS = 1000;
+
+const getTimeDataQuality = (recordedSeconds, legacySeconds) => {
+  const recorded = Number(recordedSeconds) || 0;
+  const legacy = Number(legacySeconds) || 0;
+  if (recorded > 0 && legacy > 0) return 'CANONICAL_AND_LEGACY_OVERLAP_UNKNOWN';
+  if (recorded > 0) return 'CANONICAL';
+  if (legacy > 0) return 'LEGACY_ONLY';
+  return 'NO_DATA';
+};
 
 const foldSearchText = (value) =>
   String(value || '')
@@ -32,6 +42,49 @@ const parseInteger = (value, fallback, { min = 1, max = 100 } = {}) => {
   if (!/^[0-9]+$/.test(String(value))) return null;
   const num = Number(value);
   return Number.isSafeInteger(num) && num >= min && num <= max ? num : null;
+};
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+const isValidDateKey = (value) => {
+  if (!DATE_KEY_PATTERN.test(String(value || ''))) return false;
+  const [year, month, day] = String(value).split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+};
+
+const getLearningReportRange = (query, now = new Date()) => {
+  const period = String(query.period || 'week').toLowerCase();
+  const todayKey = getHoChiMinhDateKey(now);
+  const [year, month] = todayKey.split('-').map(Number);
+  const { weekStartDateKey } = getHoChiMinhWeekDateRange(now);
+
+  if (!['today', 'week', 'month', 'all', 'custom'].includes(period)) {
+    return { error: 'Khoảng thời gian không hợp lệ.' };
+  }
+
+  if (period === 'all') {
+    return { period, todayKey, startDateKey: null, endDateKey: null };
+  }
+
+  if (period === 'custom') {
+    const startDateKey = String(query.from || query.startDate || '');
+    const endDateKey = String(query.to || query.endDate || '');
+    if (!isValidDateKey(startDateKey) || !isValidDateKey(endDateKey) || startDateKey > endDateKey) {
+      return { error: 'Khoảng ngày tùy chọn không hợp lệ.' };
+    }
+    return { period, todayKey, startDateKey, endDateKey };
+  }
+
+  const startDateKey = period === 'today'
+    ? todayKey
+    : period === 'month'
+      ? `${year}-${String(month).padStart(2, '0')}-01`
+      : weekStartDateKey;
+
+  return { period, todayKey, startDateKey, endDateKey: todayKey };
 };
 
 /**
@@ -117,18 +170,27 @@ export const getLearningOverview = async (req, res, next) => {
     const notStartedStudents = Math.max(0, totalStudents - activeLearners);
 
     // Sum of all active learning time from LearningSession & LearningProgress
-    const [sessionTimeAgg, progressTimeAgg] = await Promise.all([
+    const [sessionTimeAgg, progressTimeAgg, dailyStudyTimeAgg] = await Promise.all([
       LearningSession.aggregate([
         { $group: { _id: null, totalSeconds: { $sum: '$accumulatedActiveSeconds' } } },
       ]),
       LearningProgress.aggregate([
         { $group: { _id: null, totalSeconds: { $sum: '$totalActiveSeconds' } } },
       ]),
+      StudentDailyStudy.aggregate([
+        { $group: { _id: null, totalSeconds: { $sum: '$activeSeconds' } } },
+      ]),
     ]);
 
     const sessionTotalSeconds = sessionTimeAgg[0]?.totalSeconds || 0;
     const progressTotalSeconds = progressTimeAgg[0]?.totalSeconds || 0;
-    const totalLearningSeconds = Math.max(sessionTotalSeconds, progressTotalSeconds);
+    const dailyStudyTotalSeconds = dailyStudyTimeAgg[0]?.totalSeconds || 0;
+    const legacyEstimatedLearningSeconds = Math.max(sessionTotalSeconds, progressTotalSeconds);
+    // StudentDailyStudy is the only date-keyed ledger and is therefore the
+    // authoritative source for all reported learning-time totals. The legacy
+    // ledgers remain visible as a separate compatibility signal because their
+    // overlap with canonical time cannot be reconstructed safely.
+    const totalLearningSeconds = dailyStudyTotalSeconds;
 
     // Average course completion percentage from Enrollment
     const enrollmentAgg = await Enrollment.aggregate([
@@ -172,6 +234,9 @@ export const getLearningOverview = async (req, res, next) => {
         currentlyActiveStudents,
         currentlyInactiveStudents: Math.max(0, totalStudents - currentlyActiveStudents),
         averageDailyStudySeconds: Math.round(dailyStudySummary[0]?.averageDailyStudySeconds || 0),
+        recordedLearningSeconds: totalLearningSeconds,
+        legacyEstimatedLearningSeconds,
+        timeDataQuality: getTimeDataQuality(totalLearningSeconds, legacyEstimatedLearningSeconds),
         studyAveragePeriodDays: STUDY_REPORT_DAYS,
         weeklyLeaderboard,
         weekStartDateKey,
@@ -196,21 +261,28 @@ export const getLearningOverview = async (req, res, next) => {
 export const getLearningStudents = async (req, res, next) => {
   try {
     const page = parseInteger(req.query.page, 1, { min: 1, max: 1000000 });
-    const limit = parseInteger(req.query.limit, 20, { min: 1, max: 100 });
+    const requestedLimit = String(req.query.limit || '25').toLowerCase();
+    const limit = requestedLimit === 'all'
+      ? 'all'
+      : parseInteger(requestedLimit, 25, { min: 1, max: 100 });
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const courseId = isObjectId(String(req.query.courseId)) ? toObjectId(String(req.query.courseId)) : null;
-    const statusFilter = String(req.query.status || 'all').toLowerCase(); // all, not_started, in_progress, completed
-    const sort = String(req.query.sort || 'active_desc').toLowerCase();
+    const statusFilter = String(req.query.status || 'all').toLowerCase();
+    const activityStatus = String(req.query.activityStatus || (
+      ['active', 'inactive'].includes(statusFilter) ? statusFilter : 'all'
+    )).toLowerCase();
+    const sort = String(req.query.sort || 'study_desc').toLowerCase();
+    const now = new Date();
+    const reportRange = getLearningReportRange(req.query, now);
 
-    if (page === null || limit === null) {
+    if (page === null || limit === null || reportRange.error) {
       return res.status(400).json({
         status: 'error',
-        code: 'INVALID_PAGINATION',
-        message: 'Trang hoặc số dòng mỗi trang không hợp lệ.',
+        code: reportRange.error ? 'INVALID_REPORT_RANGE' : 'INVALID_PAGINATION',
+        message: reportRange.error || 'Trang hoặc số dòng mỗi trang không hợp lệ.',
       });
     }
 
-    // Build base user query for students
     const userFilter = { role: 'student', status: { $ne: 'rejected' } };
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -222,269 +294,358 @@ export const getLearningStudents = async (req, res, next) => {
       ];
     }
 
-    let candidateStudents = await User.find(userFilter)
-      .select('_id fullName email username phoneNumber groupName avatar createdAt status')
-      .lean();
-
-    if (candidateStudents.length === 0) {
-      return res.json({
-        status: 'success',
-        data: {
-          students: [],
-          pagination: { page, limit, total: 0, pages: 0 },
-        },
-      });
-    }
-
-    const studentIds = candidateStudents.map((s) => s._id);
-
-    // Fetch enrollments
-    const enrollmentFilter = { student: { $in: studentIds } };
     if (courseId) {
-      enrollmentFilter.course = courseId;
-    }
-
-    const [enrollments, publishedCourses, publishedLessons] = await Promise.all([
-      Enrollment.find(enrollmentFilter).populate('course', 'title isPublished').lean(),
-      Course.find({ isPublished: true }).select('_id title students').lean(),
-      Lesson.find({ status: 'published' }).select('_id course order').lean(),
-    ]);
-
-    // Map courses by ID
-    const courseMap = new Map(publishedCourses.map((c) => [String(c._id), c]));
-
-    // Map published lessons per course
-    const lessonsByCourse = new Map();
-    publishedLessons.forEach((lesson) => {
-      const cId = String(lesson.course);
-      if (!lessonsByCourse.has(cId)) lessonsByCourse.set(cId, []);
-      lessonsByCourse.get(cId).push(lesson);
-    });
-
-    // Map enrolled courses for each student
-    const enrolledCoursesByStudent = new Map();
-    enrollments.forEach((enr) => {
-      const sId = String(enr.student);
-      if (!enrolledCoursesByStudent.has(sId)) enrolledCoursesByStudent.set(sId, []);
-      if (enr.course) {
-        enrolledCoursesByStudent.get(sId).push({
-          _id: enr.course._id,
-          title: enr.course.title,
-          progress: enr.progress || 0,
-          enrolledAt: enr.enrolledAt || enr.createdAt,
-        });
-      }
-    });
-
-    // Also consider legacy Course.students array
-    publishedCourses.forEach((c) => {
-      if (Array.isArray(c.students)) {
-        c.students.forEach((sRef) => {
-          const sId = String(sRef);
-          if (studentIds.some((id) => String(id) === sId)) {
-            if (!enrolledCoursesByStudent.has(sId)) enrolledCoursesByStudent.set(sId, []);
-            const existing = enrolledCoursesByStudent.get(sId);
-            if (!existing.some((e) => String(e._id) === String(c._id))) {
-              existing.push({
-                _id: c._id,
-                title: c.title,
-                progress: 0,
-                enrolledAt: null,
-              });
-            }
-          }
-        });
-      }
-    });
-
-    // If courseId filter is active, retain only students enrolled in this course
-    if (courseId) {
-      const courseIdStr = String(courseId);
-      candidateStudents = candidateStudents.filter((s) => {
-        const studentCourses = enrolledCoursesByStudent.get(String(s._id)) || [];
-        return studentCourses.some((c) => String(c._id) === courseIdStr);
-      });
-    }
-
-    if (candidateStudents.length === 0) {
-      return res.json({
-        status: 'success',
-        data: {
-          students: [],
-          pagination: { page, limit, total: 0, pages: 0 },
-        },
-      });
-    }
-
-    const filteredStudentIds = candidateStudents.map((s) => s._id);
-    const now = new Date();
-    const todayKey = getHoChiMinhDateKey(now);
-    const firstStudyDateKey = getHoChiMinhDateKeyOffset(STUDY_REPORT_DAYS - 1, now);
-
-    // Aggregate LearningProgress for these students
-    const progressDocs = await LearningProgress.find({
-      student: { $in: filteredStudentIds },
-    }).lean();
-
-    const progressByStudent = new Map();
-    progressDocs.forEach((p) => {
-      const sId = String(p.student);
-      if (!progressByStudent.has(sId)) progressByStudent.set(sId, []);
-      progressByStudent.get(sId).push(p);
-    });
-
-    // Aggregate LearningSession active seconds for these students
-    const [sessionTimeByStudent, presenceDocs, dailyStudyAgg] = await Promise.all([
-      LearningSession.aggregate([
-        { $match: { student: { $in: filteredStudentIds } } },
-        {
-          $group: {
-            _id: '$student',
-            totalSessionSeconds: { $sum: '$accumulatedActiveSeconds' },
-            latestSessionHb: { $max: '$lastHeartbeatAt' },
-          },
-        },
-      ]),
-      StudentPresence.find({ _id: { $in: filteredStudentIds } }).select('_id lastSeenAt lastActiveAt').lean(),
-      StudentDailyStudy.aggregate([
-        {
-          $match: {
-            student: { $in: filteredStudentIds },
-            dateKey: { $gte: firstStudyDateKey, $lte: todayKey },
-            activeSeconds: { $gt: 0 },
-          },
-        },
-        {
-          $group: {
-            _id: '$student',
-            totalSeconds: { $sum: '$activeSeconds' },
-            studyDays: { $sum: 1 },
-            todayStudySeconds: {
-              $sum: { $cond: [{ $eq: ['$dateKey', todayKey] }, '$activeSeconds', 0] },
-            },
-          },
-        },
-      ]),
-    ]);
-    const sessionMap = new Map(sessionTimeByStudent.map((s) => [String(s._id), s]));
-    const presenceMap = new Map(presenceDocs.map((presence) => [String(presence._id), presence]));
-    const dailyStudyMap = new Map(dailyStudyAgg.map((entry) => [String(entry._id), entry]));
-
-    // Construct detailed student learning rows
-    let rows = candidateStudents.map((student) => {
-      const sId = String(student._id);
-      const studentCourses = enrolledCoursesByStudent.get(sId) || [];
-      const userProgress = progressByStudent.get(sId) || [];
-      const userSession = sessionMap.get(sId);
-      const presence = presenceMap.get(sId);
-      const dailyStudy = dailyStudyMap.get(sId);
-
-      // Compute total published lessons across enrolled courses
-      const enrolledCourseIdSet = new Set(studentCourses.map((c) => String(c._id)));
-      let totalLessons = 0;
-      enrolledCourseIdSet.forEach((cId) => {
-        totalLessons += (lessonsByCourse.get(cId) || []).length;
-      });
-
-      // Count completed & in-progress lessons from published lessons only
-      let completedLessons = 0;
-      let inProgressLessons = 0;
-      let maxLastAccessed = null;
-      let progressSeconds = 0;
-
-      userProgress.forEach((p) => {
-        progressSeconds += p.totalActiveSeconds || 0;
-        if (p.lastAccessedAt && (!maxLastAccessed || new Date(p.lastAccessedAt) > maxLastAccessed)) {
-          maxLastAccessed = new Date(p.lastAccessedAt);
-        }
-        if (p.status === 'completed') completedLessons++;
-        else if (p.status === 'in_progress') inProgressLessons++;
-      });
-
-      if (userSession?.latestSessionHb && (!maxLastAccessed || new Date(userSession.latestSessionHb) > maxLastAccessed)) {
-        maxLastAccessed = new Date(userSession.latestSessionHb);
-      }
-
-      const sessionSeconds = userSession?.totalSessionSeconds || 0;
-      const totalLearningSeconds = Math.max(sessionSeconds, progressSeconds);
-
-      const progressPercentage = totalLessons > 0
-        ? Math.min(100, Math.round((completedLessons / totalLessons) * 100))
-        : 0;
-
-      let learningStatus = 'NOT_STARTED';
-      if (totalLessons > 0 && completedLessons >= totalLessons) {
-        learningStatus = 'COMPLETED';
-      } else if (completedLessons > 0 || inProgressLessons > 0 || totalLearningSeconds > 0) {
-        learningStatus = 'IN_PROGRESS';
-      }
-
-      return {
-        _id: student._id,
-        fullName: student.fullName || student.username || student.email,
-        email: student.email,
-        username: student.username || '',
-        avatar: student.avatar || '',
-        phoneNumber: student.phoneNumber || '',
-        groupName: student.groupName || '',
-        createdAt: student.createdAt,
-        enrolledCourses: studentCourses.map((c) => ({ _id: c._id, title: c.title })),
-        lastActiveTime: maxLastAccessed,
-        presenceLastActiveAt: presence?.lastActiveAt || null,
-        activityStatus: presence?.lastActiveAt
-          && now.getTime() - new Date(presence.lastActiveAt).getTime() <= PRESENCE_ACTIVE_WINDOW_MS
-          ? 'ACTIVE'
-          : 'INACTIVE',
-        studyTodaySeconds: dailyStudy?.todayStudySeconds || 0,
-        averageDailyStudySeconds: dailyStudy?.studyDays
-          ? Math.round(dailyStudy.totalSeconds / dailyStudy.studyDays)
-          : 0,
-        studyDaysInLast30Days: dailyStudy?.studyDays || 0,
-        totalLearningSeconds,
-        completedLessons,
-        totalLessons,
-        progressPercentage,
-        learningStatus,
+      const [enrolledStudentIds, legacyCourse] = await Promise.all([
+        Enrollment.distinct('student', { course: courseId }),
+        Course.findOne({ _id: courseId, isPublished: true }).select('students').lean(),
+      ]);
+      userFilter._id = {
+        $in: [...new Set([
+          ...enrolledStudentIds.map(String),
+          ...((legacyCourse?.students || []).map(String)),
+        ])].map(toObjectId),
       };
+    }
+
+    const todayKey = getHoChiMinhDateKey(now);
+    const periodCondition = reportRange.period === 'all'
+      ? true
+      : {
+        $and: [
+          { $gte: ['$dateKey', reportRange.startDateKey] },
+          { $lte: ['$dateKey', reportRange.endDateKey] },
+        ],
+      };
+
+    const userSearchFilter = { $match: userFilter };
+    const pipeline = [
+      userSearchFilter,
+      {
+        $lookup: {
+          from: StudentDailyStudy.collection.name,
+          let: { studentId: '$_id' },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$student', '$$studentId'] } } },
+            {
+              $group: {
+                _id: null,
+                allTimeSeconds: { $sum: { $ifNull: ['$activeSeconds', 0] } },
+                periodSeconds: {
+                  $sum: { $cond: [periodCondition, { $ifNull: ['$activeSeconds', 0] }, 0] },
+                },
+                periodStudyDays: {
+                  $sum: {
+                    $cond: [
+                      { $and: [periodCondition, { $gt: ['$activeSeconds', 0] }] },
+                      1,
+                      0,
+                    ],
+                  },
+                },
+                coverageFrom: {
+                  $min: {
+                    $cond: [{ $gt: ['$activeSeconds', 0] }, '$dateKey', null],
+                  },
+                },
+                todaySeconds: {
+                  $sum: {
+                    $cond: [{ $eq: ['$dateKey', todayKey] }, { $ifNull: ['$activeSeconds', 0] }, 0],
+                  },
+                },
+              },
+            },
+          ],
+          as: 'dailyStudy',
+        },
+      },
+      {
+        $lookup: {
+          from: LearningSession.collection.name,
+          let: { studentId: '$_id' },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$student', '$$studentId'] } } },
+            {
+              $group: {
+                _id: null,
+                seconds: { $sum: { $ifNull: ['$accumulatedActiveSeconds', 0] } },
+                latestHeartbeat: { $max: '$lastHeartbeatAt' },
+              },
+            },
+          ],
+          as: 'sessions',
+        },
+      },
+      {
+        $lookup: {
+          from: LearningProgress.collection.name,
+          let: { studentId: '$_id' },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$student', '$$studentId'] } } },
+            {
+              $group: {
+                _id: null,
+                seconds: { $sum: { $ifNull: ['$totalActiveSeconds', 0] } },
+                completedLessons: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
+                inProgressLessons: { $sum: { $cond: [{ $eq: ['$status', 'in_progress'] }, 1, 0] } },
+                latestAccess: { $max: '$lastAccessedAt' },
+              },
+            },
+          ],
+          as: 'progress',
+        },
+      },
+      {
+        $lookup: {
+          from: StudentPresence.collection.name,
+          localField: '_id',
+          foreignField: '_id',
+          pipeline: [{ $project: { lastSeenAt: 1, lastActiveAt: 1 } }],
+          as: 'presence',
+        },
+      },
+      {
+        $lookup: {
+          from: Enrollment.collection.name,
+          let: { studentId: '$_id' },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$student', '$$studentId'] } } },
+            { $project: { course: 1 } },
+          ],
+          as: 'enrollments',
+        },
+      },
+      {
+        $set: {
+          fullName: { $ifNull: ['$fullName', { $ifNull: ['$username', '$email'] }] },
+          dailyStudy: { $ifNull: [{ $arrayElemAt: ['$dailyStudy', 0] }, {}] },
+          sessionStats: { $ifNull: [{ $arrayElemAt: ['$sessions', 0] }, {}] },
+          progressStats: { $ifNull: [{ $arrayElemAt: ['$progress', 0] }, {}] },
+          presenceStats: { $ifNull: [{ $arrayElemAt: ['$presence', 0] }, {}] },
+          enrolledCourseIds: {
+            $map: { input: '$enrollments', as: 'enrollment', in: '$$enrollment.course' },
+          },
+        },
+      },
+      {
+        $lookup: {
+          from: Course.collection.name,
+          let: { studentId: '$_id', enrolledCourseIds: '$enrolledCourseIds' },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ['$isPublished', true] },
+                    {
+                      $or: [
+                        { $in: ['$_id', '$$enrolledCourseIds'] },
+                        { $in: ['$$studentId', { $ifNull: ['$students', []] }] },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            { $project: { _id: 1, title: 1 } },
+          ],
+          as: 'enrolledCourses',
+        },
+      },
+      {
+        $lookup: {
+          from: Lesson.collection.name,
+          let: { courseIds: '$enrolledCourses._id' },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ['$status', 'published'] },
+                    { $in: ['$course', '$$courseIds'] },
+                  ],
+                },
+              },
+            },
+            { $count: 'total' },
+          ],
+          as: 'lessonCounts',
+        },
+      },
+      {
+        $set: {
+          totalLessons: { $ifNull: [{ $arrayElemAt: ['$lessonCounts.total', 0] }, 0] },
+          completedLessons: { $ifNull: ['$progressStats.completedLessons', 0] },
+          inProgressLessons: { $ifNull: ['$progressStats.inProgressLessons', 0] },
+          periodStudySeconds: { $ifNull: ['$dailyStudy.periodSeconds', 0] },
+          periodStudyDays: { $ifNull: ['$dailyStudy.periodStudyDays', 0] },
+          studyTodaySeconds: { $ifNull: ['$dailyStudy.todaySeconds', 0] },
+          dailyAllTimeSeconds: { $ifNull: ['$dailyStudy.allTimeSeconds', 0] },
+          sessionSeconds: { $ifNull: ['$sessionStats.seconds', 0] },
+          progressSeconds: { $ifNull: ['$progressStats.seconds', 0] },
+          presenceLastActiveAt: { $ifNull: ['$presenceStats.lastActiveAt', null] },
+          lastSeenAt: { $ifNull: ['$presenceStats.lastSeenAt', null] },
+          latestSessionHeartbeat: { $ifNull: ['$sessionStats.latestHeartbeat', null] },
+          latestProgressAccess: { $ifNull: ['$progressStats.latestAccess', null] },
+        },
+      },
+      {
+        $set: {
+          recordedLearningSeconds: '$dailyAllTimeSeconds',
+          legacyEstimatedLearningSeconds: { $max: ['$sessionSeconds', '$progressSeconds'] },
+          totalLearningSeconds: '$dailyAllTimeSeconds',
+          averageDailyStudySeconds: {
+            $cond: [
+              { $gt: ['$periodStudyDays', 0] },
+              { $round: [{ $divide: ['$periodStudySeconds', '$periodStudyDays'] }, 0] },
+              0,
+            ],
+          },
+          lastActivityAt: { $max: ['$presenceLastActiveAt', '$latestSessionHeartbeat', '$latestProgressAccess'] },
+          activityStatus: {
+            $cond: [
+              {
+                $gte: [
+                  '$presenceLastActiveAt',
+                  new Date(now.getTime() - PRESENCE_ACTIVE_WINDOW_MS),
+                ],
+              },
+              'ACTIVE',
+              'INACTIVE',
+            ],
+          },
+        },
+      },
+      {
+        $set: {
+          progressPercentage: {
+            $cond: [
+              { $gt: ['$totalLessons', 0] },
+              { $min: [100, { $round: [{ $multiply: [{ $divide: ['$completedLessons', '$totalLessons'] }, 100] }, 0] }] },
+              0,
+            ],
+          },
+        },
+      },
+      {
+        $set: {
+          learningStatus: {
+            $cond: [
+              { $and: [{ $gt: ['$totalLessons', 0] }, { $gte: ['$completedLessons', '$totalLessons'] }] },
+              'COMPLETED',
+              {
+                $cond: [
+                  {
+                    $or: [
+                      { $gt: ['$completedLessons', 0] },
+                      { $gt: ['$inProgressLessons', 0] },
+                      { $gt: ['$legacyEstimatedLearningSeconds', 0] },
+                    ],
+                  },
+                  'IN_PROGRESS',
+                  'NOT_STARTED',
+                ],
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    if (['active', 'inactive'].includes(activityStatus)) {
+      pipeline.push({ $match: { activityStatus: activityStatus.toUpperCase() } });
+    }
+    if (['not_started', 'in_progress', 'completed'].includes(statusFilter)) {
+      pipeline.push({ $match: { learningStatus: statusFilter.toUpperCase() } });
+    }
+
+    const sortSpec = {
+      study_desc: { periodStudySeconds: -1, fullName: 1, _id: 1 },
+      study_asc: { periodStudySeconds: 1, fullName: 1, _id: 1 },
+      time_desc: { periodStudySeconds: -1, fullName: 1, _id: 1 },
+      time_asc: { periodStudySeconds: 1, fullName: 1, _id: 1 },
+      name_asc: { fullName: 1, _id: 1 },
+      name_desc: { fullName: -1, _id: 1 },
+      active_desc: { activityStatus: -1, lastActivityAt: -1, fullName: 1, _id: 1 },
+      progress_desc: { progressPercentage: -1, fullName: 1, _id: 1 },
+    }[sort] || { periodStudySeconds: -1, fullName: 1, _id: 1 };
+    const skip = limit === 'all' ? 0 : (page - 1) * limit;
+    const rowsPipeline = [{ $sort: sortSpec }];
+    if (limit === 'all') rowsPipeline.push({ $limit: MAX_ALL_STUDENTS });
+    else rowsPipeline.push({ $skip: skip }, { $limit: limit });
+    rowsPipeline.push({
+      $project: {
+        _id: 1,
+        fullName: 1,
+        email: 1,
+        username: 1,
+        phoneNumber: 1,
+        groupName: 1,
+        avatar: 1,
+        createdAt: 1,
+        enrolledCourses: 1,
+        lastActivityAt: 1,
+        presenceLastActiveAt: 1,
+        activityStatus: 1,
+        studyTodaySeconds: 1,
+        periodStudySeconds: 1,
+        averageDailyStudySeconds: 1,
+        periodStudyDays: 1,
+        recordedLearningSeconds: 1,
+        legacyEstimatedLearningSeconds: 1,
+        trackingCoverageFrom: '$dailyStudy.coverageFrom',
+        totalLearningSeconds: 1,
+        completedLessons: 1,
+        totalLessons: 1,
+        progressPercentage: 1,
+        learningStatus: 1,
+      },
     });
 
-    // Apply status filter
-    if (statusFilter && statusFilter !== 'all') {
-      const upperStatus = statusFilter.toUpperCase();
-      rows = rows.filter((r) => r.learningStatus === upperStatus);
-    }
-
-    // Apply sort
-    if (sort === 'name_asc') {
-      rows.sort((a, b) => a.fullName.localeCompare(b.fullName, 'vi'));
-    } else if (sort === 'name_desc') {
-      rows.sort((a, b) => b.fullName.localeCompare(a.fullName, 'vi'));
-    } else if (sort === 'time_desc') {
-      rows.sort((a, b) => (b.totalLearningSeconds || 0) - (a.totalLearningSeconds || 0));
-    } else if (sort === 'progress_desc') {
-      rows.sort((a, b) => (b.progressPercentage || 0) - (a.progressPercentage || 0));
-    } else {
-      // active_desc (default): latest lastActiveTime first
-      rows.sort((a, b) => {
-        const activeDelta = Number(b.activityStatus === 'ACTIVE') - Number(a.activityStatus === 'ACTIVE');
-        const timeA = a.presenceLastActiveAt ? new Date(a.presenceLastActiveAt).getTime() : 0;
-        const timeB = b.presenceLastActiveAt ? new Date(b.presenceLastActiveAt).getTime() : 0;
-        return activeDelta || timeB - timeA || a.fullName.localeCompare(b.fullName, 'vi');
-      });
-    }
-
-    const total = rows.length;
-    const paginatedRows = rows.slice((page - 1) * limit, page * limit);
+    const [aggregationResult] = await User.aggregate([
+      ...pipeline,
+      {
+        $facet: {
+          metadata: [{ $count: 'total' }],
+          rows: rowsPipeline,
+        },
+      },
+    ]);
+    const total = aggregationResult?.metadata?.[0]?.total || 0;
+    const paginatedRows = aggregationResult?.rows || [];
 
     return res.json({
       status: 'success',
       data: {
-        students: paginatedRows,
+        students: paginatedRows.map((student, index) => ({
+          ...student,
+          rank: skip + index + 1,
+          studentCode: student.username || String(student._id),
+          lastActiveTime: student.lastActivityAt || null,
+          recordedLearningSeconds: student.recordedLearningSeconds || 0,
+          legacyEstimatedLearningSeconds: student.legacyEstimatedLearningSeconds || 0,
+          timeDataQuality: getTimeDataQuality(student.recordedLearningSeconds, student.legacyEstimatedLearningSeconds),
+          trackingCoverageFrom: student.trackingCoverageFrom || null,
+          period: reportRange.period,
+          periodStartDateKey: reportRange.startDateKey,
+          periodEndDateKey: reportRange.endDateKey || todayKey,
+          studyDaysInPeriod: student.periodStudyDays || 0,
+          averageDailyStudySeconds: student.averageDailyStudySeconds || 0,
+        })),
         pagination: {
           page,
           limit,
           total,
-          pages: Math.ceil(total / limit) || 1,
+          pages: limit === 'all' ? (total > 0 ? 1 : 0) : (Math.ceil(total / limit) || 1),
+          returned: paginatedRows.length,
+          truncated: limit === 'all' && total > MAX_ALL_STUDENTS,
+          maxAll: MAX_ALL_STUDENTS,
+        },
+        filters: {
+          period: reportRange.period,
+          startDateKey: reportRange.startDateKey,
+          endDateKey: reportRange.endDateKey || todayKey,
+          activityStatus,
+          sort: sortSpec,
         },
       },
     });
@@ -594,7 +755,7 @@ export const getLearningStudentDetail = async (req, res, next) => {
     const now = new Date();
     const todayKey = getHoChiMinhDateKey(now);
     const firstStudyDateKey = getHoChiMinhDateKeyOffset(STUDY_REPORT_DAYS - 1, now);
-    const [sessionTimeAgg, presence, dailyStudyRows] = await Promise.all([
+    const [sessionTimeAgg, presence, dailyStudyRows, dailyStudyTotalAgg] = await Promise.all([
       LearningSession.aggregate([
         { $match: { student: studentId } },
         {
@@ -610,16 +771,33 @@ export const getLearningStudentDetail = async (req, res, next) => {
         student: studentId,
         dateKey: { $gte: firstStudyDateKey, $lte: todayKey },
       }).sort({ dateKey: -1 }).lean(),
+      StudentDailyStudy.aggregate([
+        { $match: { student: studentId } },
+        {
+          $group: {
+            _id: null,
+            totalSeconds: { $sum: { $ifNull: ['$activeSeconds', 0] } },
+            coverageFrom: {
+              $min: { $cond: [{ $gt: ['$activeSeconds', 0] }, '$dateKey', null] },
+            },
+          },
+        },
+      ]),
     ]);
     const sessionTotalSeconds = sessionTimeAgg[0]?.totalSeconds || 0;
     if (sessionTimeAgg[0]?.lastHeartbeat && (!lastActivityTime || new Date(sessionTimeAgg[0].lastHeartbeat) > lastActivityTime)) {
       lastActivityTime = new Date(sessionTimeAgg[0].lastHeartbeat);
     }
 
-    const totalLearningSeconds = Math.max(sessionTotalSeconds, progressTotalSeconds);
     const studyTotalSeconds = dailyStudyRows.reduce((total, row) => total + (row.activeSeconds || 0), 0);
+    const allTimeStudyTotalSeconds = dailyStudyTotalAgg[0]?.totalSeconds || 0;
+    const legacyEstimatedLearningSeconds = Math.max(sessionTotalSeconds, progressTotalSeconds);
     const studyDays = dailyStudyRows.filter((row) => row.activeSeconds > 0).length;
     const todayStudySeconds = dailyStudyRows.find((row) => row.dateKey === todayKey)?.activeSeconds || 0;
+    // StudentDailyStudy is authoritative for the reported total. Legacy
+    // session/progress totals are returned separately because their overlap
+    // with canonical buckets is unknown.
+    const totalLearningSeconds = allTimeStudyTotalSeconds;
     if (presence?.lastActiveAt && (!lastActivityTime || new Date(presence.lastActiveAt) > lastActivityTime)) {
       lastActivityTime = new Date(presence.lastActiveAt);
     }
@@ -649,6 +827,10 @@ export const getLearningStudentDetail = async (req, res, next) => {
         lastLearningActivity: lastActivityTime,
         learningOverview: {
           totalLearningSeconds,
+          recordedLearningSeconds: totalLearningSeconds,
+          legacyEstimatedLearningSeconds,
+          timeDataQuality: getTimeDataQuality(totalLearningSeconds, legacyEstimatedLearningSeconds),
+          trackingCoverageFrom: dailyStudyTotalAgg[0]?.coverageFrom || null,
           studyTodaySeconds: todayStudySeconds,
           averageDailyStudySeconds: studyDays ? Math.round(studyTotalSeconds / studyDays) : 0,
           studyDaysInLast30Days: studyDays,

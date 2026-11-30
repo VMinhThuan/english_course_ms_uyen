@@ -1,12 +1,14 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import learningApi from '../../api/learningApi.js';
 import PageHeader from '../../components/ui/PageHeader.jsx';
 import UiButton from '../../components/ui/UiButton.jsx';
 import './AdminStudentMonitoring.css';
 
+const DEFAULT_LIMIT = '25';
+
 const formatDuration = (totalSeconds) => {
-  const seconds = Math.max(0, Number(totalSeconds) || 0);
+  const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
   if (seconds < 60) return `${seconds} giây`;
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
@@ -32,71 +34,126 @@ const formatRelativeLastActive = (value) => {
   const timestamp = new Date(value).getTime();
   if (!Number.isFinite(timestamp)) return 'Chưa có hoạt động';
   const elapsedMs = Math.max(0, Date.now() - timestamp);
-  if (elapsedMs < 60_000) return 'Dưới 1 phút trước';
+  if (elapsedMs < 60_000) return 'Vừa hoạt động';
   if (elapsedMs < 60 * 60_000) return `${Math.floor(elapsedMs / 60_000)} phút trước`;
   if (elapsedMs < 24 * 60 * 60_000) return `${Math.floor(elapsedMs / (60 * 60_000))} giờ trước`;
   return `${Math.floor(elapsedMs / (24 * 60 * 60_000))} ngày trước`;
 };
 
-const formatWeekDate = (value) => {
-  if (!value) return '—';
+const formatDateKey = (value) => {
+  if (!value) return '';
   try {
     return new Intl.DateTimeFormat('vi-VN', {
-      day: 'numeric',
-      month: 'short',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
       timeZone: 'Asia/Ho_Chi_Minh',
-    }).format(new Date(`${value}T12:00:00Z`));
+    }).format(new Date(`${value}T12:00:00+07:00`));
   } catch {
     return value;
   }
+};
+
+const periodLabels = {
+  today: 'Hôm nay',
+  week: 'Tuần này',
+  month: 'Tháng này',
+  all: 'Toàn thời gian',
+  custom: 'Khoảng tùy chọn',
+};
+
+const getPageNumbers = (page, pages) => {
+  if (pages <= 7) return Array.from({ length: pages }, (_, index) => index + 1);
+  const values = [1];
+  if (page > 4) values.push('…');
+  for (let value = Math.max(2, page - 1); value <= Math.min(pages - 1, page + 1); value += 1) values.push(value);
+  if (page < pages - 3) values.push('…');
+  values.push(pages);
+  return values;
+};
+
+const getInitialDateKey = () => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+}).format(new Date());
+
+const useCompactLayout = () => {
+  const [isCompact, setIsCompact] = useState(() => (
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches
+  ));
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(max-width: 760px)');
+    const handleChange = (event) => setIsCompact(event.matches);
+    setIsCompact(mediaQuery.matches);
+    mediaQuery.addEventListener?.('change', handleChange);
+    return () => mediaQuery.removeEventListener?.('change', handleChange);
+  }, []);
+
+  return isCompact;
 };
 
 export default function AdminStudentMonitoringPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [overview, setOverview] = useState(null);
   const [students, setStudents] = useState([]);
-  const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, pages: 1 });
+  const [pagination, setPagination] = useState({ page: 1, limit: DEFAULT_LIMIT, total: 0, pages: 0, returned: 0, truncated: false, maxAll: 1000 });
+  const [filtersMeta, setFiltersMeta] = useState({ period: 'week', startDateKey: '', endDateKey: '' });
   const [loading, setLoading] = useState(true);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [error, setError] = useState('');
+  const isCompactLayout = useCompactLayout();
 
   const page = Number(searchParams.get('page') || 1);
   const search = searchParams.get('search') || '';
+  const period = searchParams.get('period') || 'week';
+  const from = searchParams.get('from') || '';
+  const to = searchParams.get('to') || '';
+  const activityStatus = searchParams.get('activityStatus') || 'all';
+  const sort = searchParams.get('sort') || 'study_desc';
+  const limit = searchParams.get('limit') || DEFAULT_LIMIT;
   const [searchInput, setSearchInput] = useState(search);
-  const weeklyLeaderboard = overview?.weeklyLeaderboard || [];
-  const maxWeeklySeconds = Math.max(1, ...weeklyLeaderboard.map((student) => Number(student.activeSeconds) || 0));
+
+  useEffect(() => setSearchInput(search), [search]);
 
   useEffect(() => {
     let active = true;
     const loadOverview = () => {
       learningApi.getOverview()
         .then((res) => { if (active) setOverview(res.data); })
-        .catch((err) => console.warn('Failed to load overview:', err))
+        .catch((err) => console.warn('Failed to load learning overview:', err))
         .finally(() => { if (active) setOverviewLoading(false); });
     };
-
     setOverviewLoading(true);
     loadOverview();
     const timerId = window.setInterval(loadOverview, 30_000);
-    return () => {
-      active = false;
-      window.clearInterval(timerId);
-    };
+    return () => { active = false; window.clearInterval(timerId); };
   }, []);
 
   const loadStudents = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setError('');
     try {
-      const res = await learningApi.getStudents({ page, limit: 20, search });
-      setStudents(res.data?.students || []);
-      setPagination(res.data?.pagination || { page: 1, limit: 20, total: 0, pages: 1 });
+      const response = await learningApi.getStudents({
+        page,
+        limit,
+        search,
+        period,
+        ...(period === 'custom' ? { from, to } : {}),
+        activityStatus,
+        sort,
+      });
+      setStudents(response.data?.students || []);
+      setPagination(response.data?.pagination || { page: 1, limit, total: 0, pages: 0, returned: 0, truncated: false, maxAll: 1000 });
+      setFiltersMeta(response.data?.filters || { period, startDateKey: from, endDateKey: to });
     } catch (err) {
-      setError(err?.response?.data?.message || 'Không thể tải danh sách học viên.');
+      setError(err?.response?.data?.message || 'Không thể tải danh sách tiến độ học tập.');
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [page, search]);
+  }, [activityStatus, from, limit, page, period, search, sort, to]);
 
   useEffect(() => { loadStudents(); }, [loadStudents]);
   useEffect(() => {
@@ -104,193 +161,105 @@ export default function AdminStudentMonitoringPage() {
     return () => window.clearInterval(timerId);
   }, [loadStudents]);
 
-  const applySearch = (value) => {
-    const next = new URLSearchParams();
-    if (value) next.set('search', value);
-    next.set('page', '1');
+  const updateParams = (changes) => {
+    const next = new URLSearchParams(searchParams);
+    Object.entries(changes).forEach(([key, value]) => {
+      if (value === '' || value === null || value === undefined || (value === 'all' && key === 'activityStatus')) next.delete(key);
+      else next.set(key, String(value));
+    });
     setSearchParams(next);
   };
 
-  const handleSearchSubmit = (event) => {
-    event.preventDefault();
-    applySearch(searchInput.trim());
+  const applySearch = (value) => updateParams({ search: value.trim(), page: 1 });
+  const handleSearchSubmit = (event) => { event.preventDefault(); applySearch(searchInput); };
+  const handlePeriodChange = (value) => {
+    const changes = { period: value, page: 1 };
+    if (value === 'custom' && (!from || !to)) {
+      const today = getInitialDateKey();
+      changes.from = from || today;
+      changes.to = to || today;
+    }
+    updateParams(changes);
   };
+  const handleClearSearch = () => { setSearchInput(''); applySearch(''); };
+  const changePage = (nextPage) => updateParams({ page: nextPage });
+  const changeLimit = (value) => updateParams({ limit: value === DEFAULT_LIMIT ? '' : value, page: 1 });
 
-  const handleClearSearch = () => {
-    setSearchInput('');
-    applySearch('');
-  };
+  const periodTitle = periodLabels[filtersMeta.period] || periodLabels.week;
+  const periodRange = filtersMeta.startDateKey && filtersMeta.endDateKey
+    ? `${formatDateKey(filtersMeta.startDateKey)} – ${formatDateKey(filtersMeta.endDateKey)}`
+    : 'Tất cả dữ liệu đã ghi nhận';
+  const maxVisibleStudySeconds = useMemo(() => Math.max(1, ...students.map((student) => Number(student.periodStudySeconds) || 0)), [students]);
 
-  const changePage = (nextPage) => {
-    const next = new URLSearchParams();
-    if (search) next.set('search', search);
-    next.set('page', String(nextPage));
-    setSearchParams(next);
+  const renderAvatar = (student) => (
+    student.avatar
+      ? <img className="student-avatar-thumb" src={student.avatar} alt="" />
+      : <div className="student-avatar-thumb">{(student.fullName || student.email || 'H').charAt(0).toUpperCase()}</div>
+  );
+  const renderStatus = (student) => (
+    <span className={`activity-status-badge ${student.activityStatus === 'ACTIVE' ? 'is-active' : 'is-inactive'}`}>
+      <i aria-hidden="true" />
+      {student.activityStatus === 'ACTIVE' ? 'Đang hoạt động' : 'Không hoạt động'}
+    </span>
+  );
+  const renderPeriodStudy = (student) => {
+    const seconds = Number(student.periodStudySeconds) || 0;
+    const percent = seconds > 0 ? Math.max(8, Math.round((seconds / maxVisibleStudySeconds) * 100)) : 0;
+    return <div className="study-period-cell"><strong>{formatDuration(seconds)}</strong><div className="study-period-track" aria-hidden="true"><span style={{ width: `${percent}%` }} /></div></div>;
   };
+  const renderRecordedStudy = (student) => {
+    const recordedSeconds = Number(student.recordedLearningSeconds ?? student.totalLearningSeconds) || 0;
+    const legacySeconds = Number(student.legacyEstimatedLearningSeconds) || 0;
+    return <div className="recorded-time-cell"><strong>{formatDuration(recordedSeconds)}</strong>{legacySeconds > 0 && <small>Lịch sử cũ: {formatDuration(legacySeconds)} · ước tính</small>}</div>;
+  };
+  const renderStudentIdentity = (student) => (
+    <div className="student-user-cell">
+      {renderAvatar(student)}
+      <div className="student-user-copy"><strong>{student.fullName || 'Chưa đặt tên'}</strong><span>{student.email}</span><small>{student.studentCode}</small></div>
+    </div>
+  );
 
   return (
     <div className="admin-page-container monitoring-page">
-      <div className="monitoring-header">
-        <PageHeader title="Tiến độ học tập" subtitle="Theo dõi trạng thái hoạt động và thời gian học của từng học viên." />
-      </div>
+      <div className="monitoring-header"><PageHeader title="Tiến độ học tập" subtitle="Theo dõi toàn bộ học viên, thời gian học và hoạt động gần nhất trong một bảng quản lý thống nhất." /></div>
 
       <section className="monitoring-kpi-grid" aria-label="Chỉ số hoạt động học tập">
-        <div className="kpi-card">
-          <span className="kpi-card-label">Tổng học viên</span>
-          <strong className="kpi-card-value">{overviewLoading ? '...' : (overview?.totalStudents ?? 0)}</strong>
-          <span className="kpi-card-sub">Toàn hệ thống</span>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-card-label">Đang hoạt động</span>
-          <strong className="kpi-card-value kpi-card-value--active">{overviewLoading ? '...' : (overview?.currentlyActiveStudents ?? 0)}</strong>
-          <span className="kpi-card-sub">Online trong 45 giây gần nhất</span>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-card-label">Không hoạt động</span>
-          <strong className="kpi-card-value kpi-card-value--inactive">{overviewLoading ? '...' : (overview?.currentlyInactiveStudents ?? 0)}</strong>
-          <span className="kpi-card-sub">Không có hoạt động gần đây</span>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-card-label">Thời gian TB mỗi ngày học</span>
-          <strong className="kpi-card-value kpi-card-value--duration">{overviewLoading ? '...' : formatDuration(overview?.averageDailyStudySeconds ?? 0)}</strong>
-          <span className="kpi-card-sub">30 ngày gần nhất · ngày có học</span>
-        </div>
+        <div className="kpi-card"><span className="kpi-card-label">Tổng học viên</span><strong className="kpi-card-value">{overviewLoading ? '...' : (overview?.totalStudents ?? 0)}</strong><span className="kpi-card-sub">Toàn hệ thống</span></div>
+        <div className="kpi-card"><span className="kpi-card-label">Đang hoạt động</span><strong className="kpi-card-value kpi-card-value--active">{overviewLoading ? '...' : (overview?.currentlyActiveStudents ?? 0)}</strong><span className="kpi-card-sub">Online trong 45 giây gần nhất</span></div>
+        <div className="kpi-card"><span className="kpi-card-label">Không hoạt động</span><strong className="kpi-card-value kpi-card-value--inactive">{overviewLoading ? '...' : (overview?.currentlyInactiveStudents ?? 0)}</strong><span className="kpi-card-sub">Không có hoạt động gần đây</span></div>
+        <div className="kpi-card"><span className="kpi-card-label">Thời gian TB mỗi ngày học</span><strong className="kpi-card-value kpi-card-value--duration">{overviewLoading ? '...' : formatDuration(overview?.averageDailyStudySeconds ?? 0)}</strong><span className="kpi-card-sub">30 ngày gần nhất · ngày có học</span></div>
       </section>
 
-      <section className="weekly-leaderboard-card" aria-labelledby="weekly-leaderboard-title">
-        <header className="weekly-leaderboard-header">
-          <div>
-            <h2 id="weekly-leaderboard-title">Top 10 học viên học nhiều nhất tuần này</h2>
-          </div>
-          <span className="weekly-leaderboard-period">
-            {formatWeekDate(overview?.weekStartDateKey)} – {formatWeekDate(overview?.weekEndDateKey)}
-          </span>
-        </header>
-
-        {overviewLoading ? (
-          <div className="weekly-leaderboard-empty">Đang tải bảng xếp hạng...</div>
-        ) : weeklyLeaderboard.length === 0 ? (
-          <div className="weekly-leaderboard-empty">Chưa có thời gian học được ghi nhận trong tuần này.</div>
-        ) : (
-          <div className="weekly-leaderboard-chart-scroll">
-            <ol className="weekly-leaderboard-chart">
-              {weeklyLeaderboard.map((student, index) => {
-                const seconds = Number(student.activeSeconds) || 0;
-                const studentName = student.fullName || student.email || 'Học viên';
-                const barHeight = Math.max(5, Math.round((seconds / maxWeeklySeconds) * 100));
-                return (
-                  <li
-                    className={`weekly-leaderboard-bar${index === 0 ? ' is-top' : ''}`}
-                    key={student._id}
-                    title={`${index + 1}. ${studentName} · ${formatDuration(seconds)}`}
-                    aria-label={`Hạng ${index + 1}: ${studentName}, ${formatDuration(seconds)}`}
-                  >
-                    <strong className="weekly-leaderboard-bar__value">{formatDuration(seconds)}</strong>
-                    <div className="weekly-leaderboard-bar__track" aria-hidden="true">
-                      <span style={{ height: `${barHeight}%` }} />
-                    </div>
-                    <span className="weekly-leaderboard-bar__rank">#{index + 1}</span>
-                    <span className="weekly-leaderboard-bar__name">{studentName}</span>
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-        )}
+      <section className="monitoring-controls-card" aria-label="Bộ lọc tiến độ học tập">
+        <div className="monitoring-controls-heading"><div><span className="monitoring-eyebrow">BẢNG XẾP HẠNG THEO THỜI GIAN HỌC</span><h2>{periodTitle}</h2></div><span className="monitoring-period-chip">{periodRange}</span></div>
+        <div className="monitoring-controls-grid">
+          <form className="monitoring-search-box" onSubmit={handleSearchSubmit}>
+            <label htmlFor="learning-progress-search">Tìm học viên</label>
+            <div className="monitoring-search-input-wrap"><input id="learning-progress-search" type="search" aria-label="Tìm theo tên, email hoặc mã học viên" placeholder="Tên, email hoặc mã học viên..." value={searchInput} onChange={(event) => setSearchInput(event.target.value)} />{searchInput && <button type="button" className="monitoring-search-clear" onClick={handleClearSearch} title="Xóa tìm kiếm" aria-label="Xóa tìm kiếm">×</button>}</div>
+            <button type="submit" className="monitoring-search-submit">Tìm kiếm</button>
+          </form>
+          <label className="monitoring-control-field"><span>Khoảng thời gian</span><select value={period} onChange={(event) => handlePeriodChange(event.target.value)}><option value="today">Hôm nay</option><option value="week">Tuần này</option><option value="month">Tháng này</option><option value="all">Toàn thời gian</option><option value="custom">Khoảng tùy chọn</option></select></label>
+          <label className="monitoring-control-field"><span>Trạng thái</span><select value={activityStatus} onChange={(event) => updateParams({ activityStatus: event.target.value, page: 1 })}><option value="all">Tất cả trạng thái</option><option value="active">Đang hoạt động</option><option value="inactive">Không hoạt động</option></select></label>
+          <label className="monitoring-control-field"><span>Sắp xếp</span><select value={sort} onChange={(event) => updateParams({ sort: event.target.value, page: 1 })}><option value="study_desc">Thời gian: cao → thấp</option><option value="study_asc">Thời gian: thấp → cao</option><option value="name_asc">Tên: A → Z</option><option value="name_desc">Tên: Z → A</option><option value="active_desc">Hoạt động gần nhất</option></select></label>
+          <label className="monitoring-control-field monitoring-limit-field"><span>Hiển thị</span><select value={limit} onChange={(event) => changeLimit(event.target.value)}><option value="25">25 học viên</option><option value="50">50 học viên</option><option value="100">100 học viên</option><option value="all">Tất cả (tối đa 1.000)</option></select></label>
+          {period === 'custom' && <div className="monitoring-custom-dates"><label className="monitoring-control-field"><span>Từ ngày</span><input type="date" value={from} onChange={(event) => updateParams({ from: event.target.value, page: 1 })} /></label><label className="monitoring-control-field"><span>Đến ngày</span><input type="date" value={to} onChange={(event) => updateParams({ to: event.target.value, page: 1 })} /></label></div>}
+        </div>
+        <div className="monitoring-controls-footer"><span>{pagination.total.toLocaleString('vi-VN')} học viên · đang hiển thị {pagination.returned || 0} kết quả</span><div className="monitoring-controls-actions"><span className="monitoring-data-note">StudentDailyStudy là nguồn thời gian chính · gồm cả học viên 0 giây</span><UiButton variant="outline" size="sm" onClick={() => loadStudents()}>Làm mới</UiButton></div></div>
+        {pagination.truncated && <div className="monitoring-limit-warning" role="status">Đang hiển thị {pagination.returned.toLocaleString('vi-VN')} / {pagination.total.toLocaleString('vi-VN')} học viên. Để xem đầy đủ, hãy dùng phân trang 25, 50 hoặc 100 học viên.</div>}
       </section>
-
-      <div className="monitoring-filter-bar">
-        <form className="monitoring-search-box" onSubmit={handleSearchSubmit}>
-          <input
-            type="search"
-            aria-label="Tìm học viên"
-            placeholder="Tìm theo tên học viên, email hoặc mã..."
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
-          />
-          {searchInput && (
-            <button type="button" className="monitoring-search-clear" onClick={handleClearSearch} title="Xóa tìm kiếm" aria-label="Xóa tìm kiếm">✕</button>
-          )}
-          <button type="submit" className="admin-quiet-button monitoring-search-submit">Tìm kiếm</button>
-        </form>
-        <UiButton variant="outline" size="sm" onClick={() => loadStudents()}>
-          Làm mới
-        </UiButton>
-      </div>
 
       {error && <div className="admin-error">{error}</div>}
-
       <div className="monitoring-table-container">
-        {loading ? (
-          <div className="admin-table-skeleton"><i /><i /><i /><i /></div>
-        ) : students.length === 0 ? (
-          <div className="admin-empty">Không tìm thấy học viên nào phù hợp.</div>
-        ) : (
-          <table className="monitoring-table monitoring-student-list-table">
-            <thead>
-              <tr><th>Học viên</th><th>Hoạt động hiện tại</th><th>Thời gian học tập</th><th className="monitoring-action-heading">Thao tác</th></tr>
-            </thead>
-            <tbody>
-              {students.map((student) => (
-                <tr key={student._id}>
-                  <td className="monitoring-student-column">
-                    <div className="student-user-cell">
-                      {student.avatar
-                        ? <img className="student-avatar-thumb" src={student.avatar} alt="" />
-                        : <div className="student-avatar-thumb">{(student.fullName || student.email || 'H').charAt(0).toUpperCase()}</div>}
-                      <div className="student-user-copy">
-                        <strong>{student.fullName || 'Chưa đặt tên'}</strong>
-                        <span>{student.email}</span>
-                      </div>
-                    </div>
-                  </td>
-                  <td>
-                    <div className="activity-status-cell">
-                      <span className={`activity-status-badge ${student.activityStatus === 'ACTIVE' ? 'is-active' : 'is-inactive'}`}>
-                        <i aria-hidden="true" />
-                        {student.activityStatus === 'ACTIVE' ? 'Đang hoạt động' : 'Không hoạt động'}
-                      </span>
-                      {student.activityStatus !== 'ACTIVE' && (
-                        <span className="activity-status-last-seen">
-                          {student.presenceLastActiveAt
-                            ? `Lần cuối hoạt động vào: ${formatRelativeLastActive(student.presenceLastActiveAt)}`
-                            : 'Chưa có hoạt động'}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="study-time-cell">
-                      <div className="study-time-metrics">
-                        <div><span>Hôm nay</span><strong>{formatDuration(student.studyTodaySeconds)}</strong></div>
-                        <div><span>TB / ngày học</span><strong>{formatDuration(student.averageDailyStudySeconds)}</strong></div>
-                        <div><span>Tổng tích lũy</span><strong>{formatDuration(student.totalLearningSeconds)}</strong></div>
-                      </div>
-                      <div className="study-time-last-active">
-                        <span>Lần hoạt động gần nhất</span>
-                        <time>{formatDateTime(student.presenceLastActiveAt)}</time>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="monitoring-action-cell">
-                    <Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">
-                      Xem chi tiết
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        {loading ? <div className="monitoring-table-skeleton" aria-label="Đang tải dữ liệu">{Array.from({ length: 6 }, (_, index) => <i key={index} />)}</div> : students.length === 0 ? <div className="admin-empty monitoring-empty-state"><strong>Không tìm thấy học viên</strong><span>Thử đổi bộ lọc hoặc từ khóa tìm kiếm.</span></div> : (
+          <>
+            {isCompactLayout ? <div className="monitoring-mobile-list monitoring-mobile-list--rendered">{students.map((student) => <article className="monitoring-mobile-card" key={student._id}><header><span className="monitoring-mobile-rank">#{student.rank}</span>{renderStudentIdentity(student)}{renderStatus(student)}</header><div className="monitoring-mobile-metrics"><div><span>Hôm nay</span><strong>{formatDuration(student.studyTodaySeconds)}</strong></div><div><span>{periodTitle}</span><strong>{formatDuration(student.periodStudySeconds)}</strong></div><div><span>TB / ngày</span><strong>{formatDuration(student.averageDailyStudySeconds)}</strong></div><div><span>Đã ghi nhận</span>{renderRecordedStudy(student)}</div></div><footer><span>{formatRelativeLastActive(student.lastActivityAt || student.presenceLastActiveAt)}</span><Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">Xem chi tiết</Link></footer></article>)}</div> : <div className="monitoring-table-scroll"><table className="monitoring-table monitoring-unified-table"><thead><tr><th className="monitoring-rank-heading">#</th><th>Học viên</th><th>Trạng thái</th><th>Hôm nay</th><th>{periodTitle}</th><th>TB / ngày học</th><th>Đã ghi nhận</th><th>Lần hoạt động gần nhất</th><th className="monitoring-action-heading">Thao tác</th></tr></thead><tbody>
+              {students.map((student) => <tr key={student._id}><td className="monitoring-rank-cell">{student.rank}</td><td>{renderStudentIdentity(student)}</td><td><div className="activity-status-cell">{renderStatus(student)}<small>{student.activityStatus === 'ACTIVE' ? 'Online hiện tại' : 'Đã rời phiên học'}</small></div></td><td><strong className="monitoring-duration-value">{formatDuration(student.studyTodaySeconds)}</strong></td><td>{renderPeriodStudy(student)}</td><td><strong className="monitoring-duration-value">{formatDuration(student.averageDailyStudySeconds)}</strong><small className="monitoring-metric-note">{student.studyDaysInPeriod || 0} ngày có học</small></td><td>{renderRecordedStudy(student)}</td><td><div className="last-active-cell"><strong>{formatRelativeLastActive(student.lastActivityAt || student.presenceLastActiveAt)}</strong><time>{formatDateTime(student.lastActivityAt || student.presenceLastActiveAt)}</time></div></td><td className="monitoring-action-cell"><Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">Xem chi tiết</Link></td></tr>)}
+            </tbody></table></div>}
+          </>
         )}
       </div>
 
-      {pagination.pages > 1 && (
-        <nav className="admin-pagination" aria-label="Phân trang danh sách học viên">
-          <button type="button" disabled={pagination.page <= 1} onClick={() => changePage(pagination.page - 1)}>Trước</button>
-          <span>Trang {pagination.page} / {pagination.pages}</span>
-          <button type="button" disabled={pagination.page >= pagination.pages} onClick={() => changePage(pagination.page + 1)}>Sau</button>
-        </nav>
-      )}
+      {pagination.pages > 1 && <nav className="monitoring-pagination" aria-label="Phân trang danh sách học viên"><button type="button" disabled={pagination.page <= 1} onClick={() => changePage(pagination.page - 1)}>‹ Trước</button><div>{getPageNumbers(pagination.page, pagination.pages).map((value, index) => value === '…' ? <span key={`ellipsis-${index}`}>…</span> : <button key={value} type="button" className={value === pagination.page ? 'is-current' : ''} onClick={() => changePage(value)}>{value}</button>)}</div><button type="button" disabled={pagination.page >= pagination.pages} onClick={() => changePage(pagination.page + 1)}>Sau ›</button></nav>}
     </div>
   );
 }
