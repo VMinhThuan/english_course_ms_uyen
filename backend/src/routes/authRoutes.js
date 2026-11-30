@@ -15,7 +15,9 @@ const router = express.Router();
 router.post('/register', register);
 router.post('/login', login);
 router.post('/refresh', refreshToken);
-router.post('/logout', verifyToken, logout);
+// Logout remains callable with an expired/replaced access token. The controller
+// conditionally clears only the matching active session.
+router.post('/logout', logout);
 router.get('/me', verifyToken, getMe);
 router.put('/profile', verifyToken, updateProfile);
 router.put('/change-password', verifyToken, changePassword);

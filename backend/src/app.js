@@ -35,6 +35,9 @@ import { verifyToken, checkRole } from './middlewares/auth.js';
 import { normalizePrivateBlobRequest, signPrivateBlobResponse } from './middlewares/privateBlobResponses.js';
 import { createVocabularyCatalogManagementPrototypeRouter } from './routes/vocabularyCatalogManagementPrototypeRoutes.js';
 import { createStudentVocabularyCatalogPrototypeRouter } from './routes/studentVocabularyCatalogPrototypeRoutes.js';
+import learningSessionRoutes from './routes/learningSessionRoutes.js';
+import adminLearningRoutes from './routes/adminLearningRoutes.js';
+import studentExerciseSubmissionRoutes from './routes/studentExerciseSubmissionRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -184,6 +187,9 @@ app.use('/api/v1/hard-words-dictations', studentHardWordsDictationRoutes);
 app.use('/api/v1/admin/road-to-part-7', adminRoadToPart7Routes);
 app.use('/api/v1/road-to-part-7', studentRoadToPart7Routes);
 app.use('/api/v1/admin/learning-content', learningContentRoutes);
+app.use('/api/v1/learning/sessions', learningSessionRoutes);
+app.use('/api/v1/exercise-submissions', studentExerciseSubmissionRoutes);
+app.use('/api/v1/admin/learning', adminLearningRoutes);
 
 // Error handler (must be last)
 app.use(errorHandler);
