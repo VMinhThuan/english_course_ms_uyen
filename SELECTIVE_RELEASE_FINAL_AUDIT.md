@@ -99,6 +99,20 @@ Procedure and rollback guidance are in `backend/docs/ROUND2_INDEX_MIGRATION.md:5
 - Flags are explicit: `AUTH_SESSION_ENFORCEMENT_STUDENTS`, `AUTH_REFRESH_ROTATION`, and `AUTH_LEGACY_JWT_MIGRATION`. `MONGODB_URI`, `JWT_SECRET`, and `JWT_REFRESH_SECRET` remain required. No new Redis/Upstash or external session store is required.
 - Replica-set/concurrent behavior: **PASS in isolated MongoMemoryReplSet**; production topology still needs staging verification.
 
+### Required environment matrix
+
+| ENV | Required value / default | Component | Preview | Production | Required? | Activation |
+|---|---|---|---|---|---|---|
+| `AUTH_SESSION_ENFORCEMENT_STUDENTS` | `true` to enforce; default `false` | Backend | Optional; enable only in a verified preview/staging rollout | Set `true` after staging | Optional rollout flag; required for strict one-session behavior | Enable together with refresh rotation after staging |
+| `AUTH_REFRESH_ROTATION` | `true` to rotate refresh tokens; default `false` | Backend | Optional; test with replica-set support | Set `true` after staging | Optional rollout flag; recommended with enforcement | Enable together with student enforcement |
+| `AUTH_LEGACY_JWT_MIGRATION` | Unset defaults to `true`; explicit `false` disables compatibility | Backend | Keep `true` during rollout | Keep `true` during compatibility window | Optional | Set before strict enforcement and retain until legacy tokens expire |
+| `VITE_ENABLE_STUDENT_MONITORING` | Production default `false`; development default enabled | Frontend | Set `true` only for intended preview/staging admin UI | Set `true` only for intended production build | Conditional: required to expose monitoring UI | Build-time flag; rebuild frontend after change |
+| `JWT_SECRET` | No default; non-empty secret required | Backend | Required | Required | Required | Configure before backend start; do not rotate as part of this release |
+| `JWT_REFRESH_SECRET` | No default; non-empty secret required | Backend | Required | Required | Required | Configure before backend start; do not rotate as part of this release |
+| `MONGODB_URI` | No default; valid MongoDB URI required | Backend | Required | Required | Required | Configure target database; do not point dry-run/apply at production without approval |
+
+With strict student enforcement enabled, an old access or refresh JWT without `sid` is rejected as `SESSION_REPLACED`; an actively logged-in student using such a token must sign in again. Admin and teacher tokens remain outside this policy. Secret values were not printed or changed.
+
 ## F. Round 1 regression results
 
 | Suite | Result |
