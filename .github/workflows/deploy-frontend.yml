@@ -1,11 +1,6 @@
 name: Deploy frontend to Long Van via Explicit FTPS
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'frontend/**'
-      - '.github/workflows/deploy-frontend.yml'
   workflow_dispatch:
     inputs:
       deploy:
