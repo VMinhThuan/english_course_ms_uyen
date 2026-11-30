@@ -60,7 +60,6 @@ export default function ToeicListeningListPage() {
           {filteredLessons.map((lesson) => (
             <article key={lesson._id || lesson.dayNumber} className="toeic-listening-card">
               <div className="toeic-listening-card__meta">
-                <span className="toeic-listening-day">Day {lesson.dayNumber}</span>
                 <StatusBadge label={`Part ${lesson.toeicPart}`} variant="warning" />
                 {lesson.isCompleted && <StatusBadge status="completed" />}
               </div>
