@@ -47,7 +47,8 @@
     "part2-challenge:import-seed": "node src/scripts/importPart2ChallengeSeed.js",
     "learning-session:index": "node src/scripts/ensureSingleActiveLearningSessionIndex.js",
     "round2:indexes": "node src/scripts/auditRound2Indexes.js",
-    "grammar-exercises:import-seed": "node src/scripts/importGrammarExerciseSeed.js"
+    "grammar-exercises:import-seed": "node src/scripts/importGrammarExerciseSeed.js",
+    "seed:toeic-listening": "node src/scripts/seedToeicListening.js"
   },
   "keywords": [
     "english",

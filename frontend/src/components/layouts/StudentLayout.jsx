@@ -41,6 +41,7 @@ export default function StudentLayout() {
     else if (path.includes('assessments')) pageTitle = 'Bài tập tổng hợp';
     else if (path === '/student/part-5') pageTitle = 'Ngân hàng Part 5';
     else if (path === '/student/part-1') pageTitle = 'Chép chính tả Part 1';
+    else if (path.includes('toeic-listening')) pageTitle = 'TOEIC Listening Part 3 & 4';
     else if (path.includes('toeic')) pageTitle = 'Thi thử TOEIC';
     else if (path.includes('history')) pageTitle = 'Lịch sử';
     else if (path.includes('profile')) pageTitle = 'Hồ sơ';

@@ -25,6 +25,7 @@ const getLinks = (variant, showPart1) => {
         ],
     }] : []),
     { label: 'Bài tập tổng hợp', to: `${prefix}/assessments` },
+    ...(variant === 'student' ? [{ label: 'TOEIC Listening (Part 3 & 4)', to: `${prefix}/toeic-listening` }] : []),
     ...(variant === 'student' ? [{ label: 'Ngân hàng Part 5', to: `${prefix}/part-5` }] : []),
   ];
 };

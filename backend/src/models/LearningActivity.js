@@ -55,6 +55,7 @@ const learningActivitySchema = new mongoose.Schema(
         'submitted_assessment',
         'submitted_test',
         'submitted_exercise',
+        'completed_listening',
         'completed_course',
       ],
       required: true,

@@ -67,6 +67,8 @@ import StudentToeicPart5BankPage from '../pages/StudentToeicPart5BankPage.jsx';
 import StudentToeicOverviewPage from '../pages/StudentToeicOverviewPage.jsx';
 import StudentToeicExamPage from '../pages/StudentToeicExamPage.jsx';
 import StudentToeicResultPage from '../pages/StudentToeicResultPage.jsx';
+import ToeicListeningListPage from '../pages/ToeicListeningListPage.jsx';
+import ToeicListeningLessonPage from '../pages/ToeicListeningLessonPage.jsx';
 
 // Admin TOEIC Pages
 import AdminToeicListPage from '../pages/admin/AdminToeicListPage.jsx';
@@ -155,6 +157,8 @@ function AppRoutes() {
         <Route path="toeic/part-5" element={<Navigate to="/student/part-5" replace />} />
         <Route path="part-1" element={<StudentToeicPart1Page />} />
         <Route path="part-5" element={<StudentToeicPart5BankPage />} />
+        <Route path="toeic-listening" element={<ToeicListeningListPage />} />
+        <Route path="toeic-listening/:dayNumber" element={<ToeicListeningLessonPage />} />
         <Route path="toeic/:assessmentId" element={<StudentToeicOverviewPage />} />
         <Route path="toeic/attempt/:attemptId" element={<StudentToeicExamPage />} />
         <Route path="toeic/results/:attemptId" element={<StudentToeicResultPage />} />

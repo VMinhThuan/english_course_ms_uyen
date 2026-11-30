@@ -38,6 +38,7 @@ import { createStudentVocabularyCatalogPrototypeRouter } from './routes/studentV
 import learningSessionRoutes from './routes/learningSessionRoutes.js';
 import adminLearningRoutes from './routes/adminLearningRoutes.js';
 import studentExerciseSubmissionRoutes from './routes/studentExerciseSubmissionRoutes.js';
+import toeicListeningRoutes from './routes/toeicListeningRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -189,6 +190,7 @@ app.use('/api/v1/road-to-part-7', studentRoadToPart7Routes);
 app.use('/api/v1/admin/learning-content', learningContentRoutes);
 app.use('/api/v1/learning/sessions', learningSessionRoutes);
 app.use('/api/v1/exercise-submissions', studentExerciseSubmissionRoutes);
+app.use('/api/v1/toeic-listening', toeicListeningRoutes);
 app.use('/api/v1/admin/learning', adminLearningRoutes);
 
 // Error handler (must be last)
