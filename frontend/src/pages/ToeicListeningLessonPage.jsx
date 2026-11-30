@@ -12,6 +12,8 @@ const formatTime = (value) => {
   return `${minutes}:${seconds}`;
 };
 
+const ANSWER_REVEAL_LENGTH = 15;
+
 export default function ToeicListeningLessonPage() {
   const { dayNumber } = useParams();
   const navigate = useNavigate();
@@ -20,8 +22,7 @@ export default function ToeicListeningLessonPage() {
   const [audioStreamUrl, setAudioStreamUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [activeTab, setActiveTab] = useState('script');
-  const [showScript, setShowScript] = useState(false);
+  const [dictationText, setDictationText] = useState('');
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -31,8 +32,7 @@ export default function ToeicListeningLessonPage() {
   const loadLesson = useCallback(async () => {
     setLoading(true);
     setError('');
-    setActiveTab('script');
-    setShowScript(false);
+    setDictationText('');
     try {
       const response = await toeicListeningApi.getByDay(dayNumber);
       const nextLesson = response.data?.lesson || null;
@@ -85,11 +85,6 @@ export default function ToeicListeningLessonPage() {
     }
   };
 
-  const seek = (offset) => {
-    if (!audioRef.current) return;
-    audioRef.current.currentTime = Math.max(0, Math.min(duration || 0, audioRef.current.currentTime + offset));
-  };
-
   const completeLesson = async () => {
     if (lesson?.isCompleted || completing) return;
     setCompleting(true);
@@ -115,6 +110,8 @@ export default function ToeicListeningLessonPage() {
 
   const previousDay = lesson.previousDayNumber;
   const nextDay = lesson.nextDayNumber;
+  const dictationCharacterCount = dictationText.trim().length;
+  const answerUnlocked = dictationCharacterCount >= ANSWER_REVEAL_LENGTH;
 
   return (
     <div className="toeic-listening-detail">
@@ -130,7 +127,7 @@ export default function ToeicListeningLessonPage() {
 
       <section className="toeic-listening-player" aria-label="Audio bài nghe">
         <div className="toeic-listening-player__heading">
-          <div><span className="ds-eyebrow">Audio luyện nghe</span><strong>Questions {lesson.questionStart}–{lesson.questionEnd}</strong></div>
+          <div><span className="ds-eyebrow">Audio luyện nghe</span><strong>Day {lesson.dayNumber}</strong></div>
           <StatusBadge label={lesson.isCompleted ? 'Đã hoàn thành' : `Part ${lesson.toeicPart}`} variant={lesson.isCompleted ? 'success' : 'warning'} />
         </div>
         <audio
@@ -158,22 +155,52 @@ export default function ToeicListeningLessonPage() {
         </div>
       </section>
 
-      <section className="toeic-listening-content">
-        <div className="toeic-listening-tabs" role="tablist" aria-label="Nội dung bài nghe">
-          {[
-            ['script', 'Script tiếng Anh'],
-            ['translation', 'Dịch nghĩa song ngữ'],
-            ['vocabulary', 'Từ vựng & cụm từ'],
-          ].map(([tab, label]) => <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} className={activeTab === tab ? 'active' : ''} onClick={() => setActiveTab(tab)}>{label}</button>)}
+      <section className="toeic-listening-content toeic-listening-dictation" aria-labelledby="toeic-dictation-title">
+        <div className="toeic-listening-section-heading">
+          <span className="ds-eyebrow">Chép chính tả</span>
+          <h2 id="toeic-dictation-title">Nghe và viết lại</h2>
+          <p>Nghe audio ở trên rồi nhập lại nội dung tiếng Anh bạn nghe được.</p>
         </div>
-        <article className="toeic-listening-text-panel">
-          {activeTab === 'script' && (
-            showScript ? <div className="toeic-listening-preserved-text">{lesson.script}</div>
-              : <div className="toeic-listening-hidden-script"><p>Hãy nghe trước khi xem script để luyện khả năng bắt âm.</p><button type="button" className="ds-button ds-button--secondary" onClick={() => setShowScript(true)}>Hiện script</button></div>
-          )}
-          {activeTab === 'translation' && <div className="toeic-listening-preserved-text">{lesson.bilingualTranslation}</div>}
-          {activeTab === 'vocabulary' && <div className="toeic-listening-preserved-text">{lesson.vocabulary}</div>}
-        </article>
+        <textarea
+          value={dictationText}
+          onChange={(event) => setDictationText(event.target.value)}
+          rows={6}
+          placeholder="Nhập nội dung bạn nghe được tại đây…"
+          aria-label="Nội dung chép chính tả"
+        />
+        <div className="toeic-listening-dictation__progress" role="status">
+          {answerUnlocked
+            ? 'Đã đủ độ dài để mở đáp án.'
+            : `Nhập thêm ${ANSWER_REVEAL_LENGTH - dictationCharacterCount} ký tự để xem đáp án.`}
+        </div>
+      </section>
+
+      <section className="toeic-listening-content toeic-listening-answer" aria-labelledby="toeic-answer-title">
+        <div className="toeic-listening-section-heading">
+          <span className="ds-eyebrow">Đáp án</span>
+          <h2 id="toeic-answer-title">Đối chiếu bài làm</h2>
+        </div>
+        {answerUnlocked ? (
+          <div className="toeic-listening-answer__sections">
+            <article>
+              <h3>Script đúng</h3>
+              <div className="toeic-listening-preserved-text">{lesson.script}</div>
+            </article>
+            <article>
+              <h3>Dịch nghĩa song ngữ</h3>
+              <div className="toeic-listening-preserved-text">{lesson.bilingualTranslation}</div>
+            </article>
+            <article>
+              <h3>Từ vựng quan trọng</h3>
+              <div className="toeic-listening-preserved-text">{lesson.vocabulary}</div>
+            </article>
+          </div>
+        ) : (
+          <div className="toeic-listening-answer__locked" aria-live="polite">
+            <strong>Đáp án đang được khóa</strong>
+            <span>Hãy nhập ít nhất {ANSWER_REVEAL_LENGTH} ký tự ở phần chép chính tả để xem script, bản dịch và từ vựng.</span>
+          </div>
+        )}
       </section>
 
       <div className="toeic-listening-navigation">
