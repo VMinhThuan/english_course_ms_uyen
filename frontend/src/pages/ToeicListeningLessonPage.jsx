@@ -12,22 +12,6 @@ const formatTime = (value) => {
   return `${minutes}:${seconds}`;
 };
 
-const SeekIcon = ({ direction }) => (
-  <svg className="toeic-listening-seek-button__icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-    {direction === 'backward' ? (
-      <>
-        <path d="M53 27a23 23 0 0 0-41-11" />
-        <path d="M12 16l3 11 11-3" />
-      </>
-    ) : (
-      <>
-        <path d="M11 27a23 23 0 0 1 41-11" />
-        <path d="M52 16l-3 11-11-3" />
-      </>
-    )}
-  </svg>
-);
-
 export default function ToeicListeningLessonPage() {
   const { dayNumber } = useParams();
   const navigate = useNavigate();
@@ -162,14 +146,6 @@ export default function ToeicListeningLessonPage() {
         />
         <div className="toeic-listening-player__controls">
           <button type="button" className="ds-button ds-button--primary" onClick={togglePlay}>{playing ? 'Tạm dừng' : 'Phát audio'}</button>
-          <button type="button" className="ds-button ds-button--secondary toeic-listening-seek-button" onClick={() => seek(-10)} aria-label="Lùi 10 giây">
-            <SeekIcon direction="backward" />
-            <span className="toeic-listening-seek-button__value">10</span>
-          </button>
-          <button type="button" className="ds-button ds-button--secondary toeic-listening-seek-button" onClick={() => seek(10)} aria-label="Tiến 10 giây">
-            <SeekIcon direction="forward" />
-            <span className="toeic-listening-seek-button__value">10</span>
-          </button>
           <label className="toeic-listening-speed">Tốc độ
             <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
               {[0.75, 1, 1.25, 1.5].map((value) => <option key={value} value={value}>{value}x</option>)}
