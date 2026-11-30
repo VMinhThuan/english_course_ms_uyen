@@ -64,8 +64,7 @@ export default function ToeicListeningListPage() {
                 <StatusBadge label={`Part ${lesson.toeicPart}`} variant="warning" />
                 {lesson.isCompleted && <StatusBadge status="completed" />}
               </div>
-              <h2>{lesson.title}</h2>
-              <p>Questions {lesson.questionStart}–{lesson.questionEnd} · Audio hội thoại/thông báo TOEIC</p>
+              <h2>Day {lesson.dayNumber}</h2>
               <Link className="ds-button ds-button--primary" to={`/student/toeic-listening/${lesson.dayNumber}`}>
                 {lesson.isCompleted ? 'Ôn lại bài nghe →' : 'Bắt đầu luyện nghe →'}
               </Link>
