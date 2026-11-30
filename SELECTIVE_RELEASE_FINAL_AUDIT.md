@@ -5,6 +5,7 @@
 - Branch: `release/round2-selected-features`
 - Base: `dbc76c027b826d72bb8e8b6fa3ede42ea0dbb68d`
 - Release commit audited: `e5c355d27afa335b243362cc4081e4d42d6d7d6e`
+- Code remediation commit: `632495e3d03bac2ad5e25c981af07bc88482c50a`
 - `origin/main` currently resolves to the base commit; there is no additional main-vs-base delta.
 - This remediation is local and uncommitted. No merge, push, deploy, production migration, or production database connection was performed.
 
@@ -20,7 +21,7 @@ Production readiness remains **CONDITIONAL GO / not approved for merge** because
 | Feature Completeness | PASS | Student monitoring, history, progress, exercise submission reporting, RBAC, and session enforcement have isolated coverage. |
 | Round 1 Regression | CONDITIONAL PASS | Phase 1–3, Phase 5 CORS, frontend unit/build, and session regressions pass. Phase 4 remains blocked by its existing disposable-fixture `Enrollment.init()`/`createCollection` failure. |
 | Database Compatibility | BLOCKED | Isolated MongoMemoryServer inventory/apply tests pass; real staging/production collection/index state is unverified. |
-| Git Diff Hygiene | PASS | `git diff --check` and `git diff --check e5c355d` pass after normalizing `backend/package.json` line endings. |
+| Git Diff Hygiene | PASS | Clean working tree and staged remediation diff pass `git diff --check`; the broader `origin/main..HEAD` comparison still exposes inherited CRLF warnings from the original release commit. |
 | Production Readiness | CONDITIONAL GO | Requires staging dry-run, duplicate review, backup, and approved staging apply before merge/deploy. |
 
 ## A. Git diff accounting
@@ -32,7 +33,7 @@ git diff --stat dbc76c0 e5c355d
 79 files changed, 7821 insertions(+), 187 deletions(-)
 ```
 
-`git status`, `git fetch origin`, `git diff --name-status`, full diff, commit log, and `git diff --check` were run. The committed release contains CRLF warnings in some changed hunks; the final remediation normalizes only `backend/package.json`, and both the working-tree diff and the remediation diff against `e5c355d` now pass `git diff --check`. The current local remediation adds five implementation/test/documentation files and modifies five release files; it is not part of commit `e5c355d` until explicitly approved and committed by the owner.
+`git status`, `git fetch origin`, `git diff --name-status`, full diff, commit log, and `git diff --check` were run. The committed release contains CRLF warnings in some changed hunks; the remediation normalizes only `backend/package.json`. The working tree is clean and the staged remediation diff passed `git diff --check`. The broader `git diff --check origin/main HEAD` still reports inherited CRLF warnings in pre-existing release files; no logic or UI change is associated with those warnings.
 
 ### File classification
 
@@ -119,12 +120,48 @@ Phase 4 fails during its existing disposable setup with `Cannot read properties 
 
 The repository's old Phase 5 script referenced a missing `tests/phase5ToeicPart1.test.js`. The script now runs the existing `tests/phase5Cors.test.js`; this does not add TOEIC functionality. The existing Part 5 test remains available as a separate file and was not broadened into this release.
 
-## G. Final handoff
+## G. Deployment and rollback plan
 
-1. Review the uncommitted remediation diff.
+The repository contains GitHub Actions FTPS deployment workflows, not an automatic Vercel deploy workflow. Both workflows trigger on `push` to `main`, but production upload additionally requires deployment secrets and explicit target-verification gates. `backend/vercel.json` and `frontend/vercel.json` exist, so an independently connected Vercel project could still act on repository events; that external project setting was not accessible from this workspace and must be verified before merge.
+
+Recommended sequence:
+
+```bash
+# 1. Staging-only backup and read-only inventory
+export STAGING_MONGODB_URI='mongodb+srv://<staging>'
+mongodump --uri "$STAGING_MONGODB_URI" --archive="round2-pre-index-$(date +%Y%m%d%H%M%S).archive" --gzip
+cd backend
+APP_ENV=staging MONGODB_URI="$STAGING_MONGODB_URI" npm run round2:indexes
+
+# 2. After duplicate/conflict review and approval, staging apply
+APP_ENV=staging MONGODB_URI="$STAGING_MONGODB_URI" npm run round2:indexes -- --apply
+
+# 3. Build verification
+npm ci
+npm run test:phase1
+cd ../frontend
+npm ci
+VITE_API_URL='https://api.msuyenclass.vn/api/v1' npm run test:unit
+VITE_API_URL='https://api.msuyenclass.vn/api/v1' npm run build
+
+# 4. Post-deploy smoke checks after an approved merge/deploy
+curl --fail https://api.msuyenclass.vn/health
+curl --fail -I https://msuyenclass.vn/
+```
+
+Activate `AUTH_SESSION_ENFORCEMENT_STUDENTS=true` and `AUTH_REFRESH_ROTATION=true` together only after staging verification. Keep `AUTH_LEGACY_JWT_MIGRATION=true` during the compatibility window; once strict enforcement is enabled, students holding legacy access/refresh JWTs without `sid` must log in again. Disable the two strict flags and roll back application code/configuration if session errors or auth 503s increase. Do not drop the unique index or delete session/history data as rollback.
+
+## H. Final handoff
+
+1. Review code remediation commit `632495e3d03bac2ad5e25c981af07bc88482c50a`.
 2. In isolated staging, run `npm run round2:indexes` and archive the JSON output.
 3. Take a verified backup, resolve duplicate/conflicting indexes, then use `APP_ENV=staging npm run round2:indexes -- --apply` only after approval.
-4. Verify MongoDB replica-set/transaction support and production env flags in staging.
+4. Verify MongoDB replica-set/transaction support, Vercel project settings, FTPS workflow gates, and production env flags in staging.
 5. Re-run Phase 4 after its independent fixture issue is repaired.
+
+| Final decision | Result |
+|---|---|
+| Ready for Merge | **NO** — staging database/index verification and Phase 4 baseline repair remain outstanding. |
+| Ready for Production | **NO** — no production credentials/verification were available, and no production migration or deployment was performed. |
 
 No production data was read, changed, backfilled, migrated, or deleted during this remediation.
