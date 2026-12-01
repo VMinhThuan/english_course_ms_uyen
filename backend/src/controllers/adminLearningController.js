@@ -566,6 +566,7 @@ export const getLearningStudents = async (req, res, next) => {
       name_asc: { fullName: 1, _id: 1 },
       name_desc: { fullName: -1, _id: 1 },
       active_desc: { activityStatus: -1, lastActivityAt: -1, fullName: 1, _id: 1 },
+      last_activity_asc: { lastActivityAt: 1, periodStudySeconds: 1, fullName: 1, _id: 1 },
       progress_desc: { progressPercentage: -1, fullName: 1, _id: 1 },
     }[sort] || { periodStudySeconds: -1, fullName: 1, _id: 1 };
     const skip = limit === 'all' ? 0 : (page - 1) * limit;

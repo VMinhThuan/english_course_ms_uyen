@@ -62,6 +62,15 @@ const periodLabels = {
   custom: 'Khoảng tùy chọn',
 };
 
+const STALE_ACTIVITY_DAYS = 7;
+const STALE_ACTIVITY_MS = STALE_ACTIVITY_DAYS * 24 * 60 * 60 * 1000;
+
+const isStaleStudent = (student) => {
+  if (!student.lastActivityAt && !student.presenceLastActiveAt) return true;
+  const timestamp = new Date(student.lastActivityAt || student.presenceLastActiveAt).getTime();
+  return !Number.isFinite(timestamp) || Date.now() - timestamp >= STALE_ACTIVITY_MS;
+};
+
 const getPageNumbers = (page, pages) => {
   if (pages <= 7) return Array.from({ length: pages }, (_, index) => index + 1);
   const values = [1];
@@ -99,9 +108,14 @@ export default function AdminStudentMonitoringPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [overview, setOverview] = useState(null);
   const [students, setStudents] = useState([]);
+  const [groupStudents, setGroupStudents] = useState([]);
+  const [leastStudents, setLeastStudents] = useState([]);
+  const [staleStudents, setStaleStudents] = useState([]);
+  const [groupSummaryPagination, setGroupSummaryPagination] = useState({ total: 0, returned: 0, truncated: false });
   const [pagination, setPagination] = useState({ page: 1, limit: DEFAULT_LIMIT, total: 0, pages: 0, returned: 0, truncated: false, maxAll: 1000 });
   const [filtersMeta, setFiltersMeta] = useState({ period: 'week', startDateKey: '', endDateKey: '' });
   const [loading, setLoading] = useState(true);
+  const [summaryLoading, setSummaryLoading] = useState(true);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [error, setError] = useState('');
   const isCompactLayout = useCompactLayout();
@@ -161,6 +175,38 @@ export default function AdminStudentMonitoringPage() {
     return () => window.clearInterval(timerId);
   }, [loadStudents]);
 
+  const loadSummary = useCallback(async (silent = false) => {
+    if (!silent) setSummaryLoading(true);
+    try {
+      const baseParams = {
+        page: 1,
+        period,
+        ...(period === 'custom' ? { from, to } : {}),
+        activityStatus: 'all',
+      };
+      const [groupsResponse, leastResponse, staleResponse] = await Promise.all([
+        learningApi.getStudents({ ...baseParams, limit: 'all', sort: 'study_desc' }),
+        learningApi.getStudents({ ...baseParams, limit: 10, sort: 'study_asc' }),
+        learningApi.getStudents({ ...baseParams, limit: 10, sort: 'last_activity_asc' }),
+      ]);
+      const groupsData = groupsResponse.data || {};
+      setGroupStudents(groupsData.students || []);
+      setGroupSummaryPagination(groupsData.pagination || { total: 0, returned: 0, truncated: false });
+      setLeastStudents(leastResponse.data?.students || []);
+      setStaleStudents((staleResponse.data?.students || []).filter(isStaleStudent));
+    } catch (err) {
+      if (!silent) setError(err?.response?.data?.message || 'Không thể tải tổng quan theo nhóm.');
+    } finally {
+      if (!silent) setSummaryLoading(false);
+    }
+  }, [from, period, to]);
+
+  useEffect(() => { loadSummary(); }, [loadSummary]);
+  useEffect(() => {
+    const timerId = window.setInterval(() => loadSummary(true), 30_000);
+    return () => window.clearInterval(timerId);
+  }, [loadSummary]);
+
   const updateParams = (changes) => {
     const next = new URLSearchParams(searchParams);
     Object.entries(changes).forEach(([key, value]) => {
@@ -190,6 +236,25 @@ export default function AdminStudentMonitoringPage() {
     ? `${formatDateKey(filtersMeta.startDateKey)} – ${formatDateKey(filtersMeta.endDateKey)}`
     : 'Tất cả dữ liệu đã ghi nhận';
   const maxVisibleStudySeconds = useMemo(() => Math.max(1, ...students.map((student) => Number(student.periodStudySeconds) || 0)), [students]);
+  const groupedStudents = useMemo(() => {
+    const groups = new Map();
+    groupStudents.forEach((student) => {
+      const name = String(student.groupName || '').trim() || 'Chưa phân nhóm';
+      if (!groups.has(name)) groups.set(name, { name, students: [], totalSeconds: 0, activeCount: 0 });
+      const group = groups.get(name);
+      group.students.push(student);
+      group.totalSeconds += Number(student.periodStudySeconds) || 0;
+      if (student.activityStatus === 'ACTIVE') group.activeCount += 1;
+    });
+    return [...groups.values()]
+      .map((group) => ({
+        ...group,
+        students: [...group.students]
+          .sort((a, b) => (Number(b.periodStudySeconds) || 0) - (Number(a.periodStudySeconds) || 0) || String(a.fullName || '').localeCompare(String(b.fullName || ''), 'vi'))
+          .slice(0, 3),
+      }))
+      .sort((a, b) => b.totalSeconds - a.totalSeconds || a.name.localeCompare(b.name, 'vi'));
+  }, [groupStudents]);
 
   const renderAvatar = (student) => (
     student.avatar
@@ -218,6 +283,14 @@ export default function AdminStudentMonitoringPage() {
       <div className="student-user-copy"><strong>{student.fullName || 'Chưa đặt tên'}</strong><span>{student.email}</span><small>{student.studentCode}</small></div>
     </div>
   );
+  const renderInsightRow = (student, index, suffix) => (
+    <li className="monitoring-insight-row" key={`${suffix}-${student._id}`}>
+      <span className="monitoring-insight-rank">{index + 1}</span>
+      {renderAvatar(student)}
+      <div className="monitoring-insight-copy"><Link to={`/admin/learning-progress/students/${student._id}`}>{student.fullName || 'Chưa đặt tên'}</Link><small>{student.groupName || 'Chưa phân nhóm'}</small></div>
+      <strong>{formatDuration(student.periodStudySeconds)}</strong>
+    </li>
+  );
 
   return (
     <div className="admin-page-container monitoring-page">
@@ -231,7 +304,7 @@ export default function AdminStudentMonitoringPage() {
       </section>
 
       <section className="monitoring-controls-card" aria-label="Bộ lọc tiến độ học tập">
-        <div className="monitoring-controls-heading"><div><span className="monitoring-eyebrow">BẢNG XẾP HẠNG THEO THỜI GIAN HỌC</span><h2>{periodTitle}</h2></div><span className="monitoring-period-chip">{periodRange}</span></div>
+        <div className="monitoring-controls-heading"><div><span className="monitoring-eyebrow">BẢNG CHI TIẾT THEO THỜI GIAN HỌC</span><h2>{periodTitle}</h2></div><span className="monitoring-period-chip">{periodRange}</span></div>
         <div className="monitoring-controls-grid">
           <form className="monitoring-search-box" onSubmit={handleSearchSubmit}>
             <label htmlFor="learning-progress-search">Tìm học viên</label>
@@ -249,6 +322,18 @@ export default function AdminStudentMonitoringPage() {
       </section>
 
       {error && <div className="admin-error">{error}</div>}
+      <section className="monitoring-summary-section" aria-label="Tổng quan theo nhóm và học viên cần chú ý">
+        <div className="monitoring-summary-heading"><div><span className="monitoring-eyebrow">TỔNG QUAN DỄ THEO DÕI</span><h2>Học viên theo nhóm</h2></div><span>{groupSummaryPagination.total.toLocaleString('vi-VN')} học viên · {groupedStudents.length} nhóm</span></div>
+        {groupSummaryPagination.truncated && <div className="monitoring-limit-warning" role="status">Tổng quan đang hiển thị {groupSummaryPagination.returned.toLocaleString('vi-VN')} / {groupSummaryPagination.total.toLocaleString('vi-VN')} học viên. Các bảng xếp hạng vẫn lấy đúng Top 10; dùng bảng chi tiết để phân trang đầy đủ.</div>}
+        {summaryLoading ? <div className="monitoring-summary-skeleton" aria-label="Đang tải tổng quan theo nhóm"><i /><i /><i /></div> : groupedStudents.length === 0 ? <div className="monitoring-empty-summary">Chưa có dữ liệu nhóm học viên.</div> : <div className="monitoring-group-grid">{groupedStudents.map((group) => <details className="monitoring-group-card" key={group.name}><summary><div><strong>{group.name}</strong><span>{group.students.length === 3 ? 'Nhóm học viên' : `${group.students.length} học viên xem trước`}</span></div><div className="monitoring-group-meta"><b>{group.activeCount} online</b><strong>{formatDuration(group.totalSeconds)}</strong></div></summary><div className="monitoring-group-preview">{group.students.map((student, index) => renderInsightRow(student, index, `group-${group.name}`))}{group.students.length === 3 && <button type="button" className="monitoring-group-filter" onClick={() => updateParams({ search: group.name, page: 1 })}>Lọc nhóm này</button>}</div></details>)}</div>}
+      </section>
+
+      <section className="monitoring-insight-grid" aria-label="Xếp hạng và học viên cần theo dõi">
+        <article className="monitoring-insight-card"><header><div><span className="monitoring-eyebrow">TOP 10</span><h2>Học nhiều nhất</h2></div><span className="monitoring-insight-period">{periodTitle}</span></header><ol>{summaryLoading ? <li className="monitoring-insight-empty">Đang tải...</li> : groupStudents.slice(0, 10).map((student, index) => renderInsightRow(student, index, 'most'))}</ol></article>
+        <article className="monitoring-insight-card"><header><div><span className="monitoring-eyebrow">TOP 10</span><h2>Học ít nhất</h2></div><span className="monitoring-insight-period">{periodTitle}</span></header><ol>{summaryLoading ? <li className="monitoring-insight-empty">Đang tải...</li> : leastStudents.map((student, index) => renderInsightRow(student, index, 'least'))}</ol></article>
+        <article className="monitoring-insight-card monitoring-insight-card--attention"><header><div><span className="monitoring-eyebrow">CẦN THEO DÕI</span><h2>Chưa hoạt động 7+ ngày</h2></div><span className="monitoring-insight-period">{staleStudents.length} học viên</span></header><ol>{summaryLoading ? <li className="monitoring-insight-empty">Đang tải...</li> : staleStudents.length === 0 ? <li className="monitoring-insight-empty">Không có học viên nào trong nhóm này.</li> : staleStudents.map((student, index) => renderInsightRow(student, index, 'stale'))}</ol></article>
+      </section>
+
       <div className="monitoring-table-container">
         {loading ? <div className="monitoring-table-skeleton" aria-label="Đang tải dữ liệu">{Array.from({ length: 6 }, (_, index) => <i key={index} />)}</div> : students.length === 0 ? <div className="admin-empty monitoring-empty-state"><strong>Không tìm thấy học viên</strong><span>Thử đổi bộ lọc hoặc từ khóa tìm kiếm.</span></div> : (
           <>
