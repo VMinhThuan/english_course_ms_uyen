@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import learningApi from '../../api/learningApi.js';
 import PageHeader from '../../components/ui/PageHeader.jsx';
@@ -125,6 +125,9 @@ export default function AdminStudentMonitoringPage() {
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [error, setError] = useState('');
   const isCompactLayout = useCompactLayout();
+  const studentsRequestIdRef = useRef(0);
+  const summaryRequestIdRef = useRef(0);
+  const groupMembersRequestIdRef = useRef(0);
 
   const page = Number(searchParams.get('page') || 1);
   const search = searchParams.get('search') || '';
@@ -154,6 +157,7 @@ export default function AdminStudentMonitoringPage() {
   }, []);
 
   const loadStudents = useCallback(async (silent = false) => {
+    const requestId = ++studentsRequestIdRef.current;
     if (!silent) setLoading(true);
     setError('');
     try {
@@ -167,13 +171,15 @@ export default function AdminStudentMonitoringPage() {
         activityStatus,
         sort,
       });
+      if (requestId !== studentsRequestIdRef.current) return;
       setStudents(response.data?.students || []);
       setPagination(response.data?.pagination || { page: 1, limit, total: 0, pages: 0, returned: 0, truncated: false, maxAll: 1000 });
       setFiltersMeta(response.data?.filters || { period, startDateKey: from, endDateKey: to });
     } catch (err) {
+      if (requestId !== studentsRequestIdRef.current) return;
       setError(err?.response?.data?.message || 'Không thể tải danh sách tiến độ học tập.');
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && requestId === studentsRequestIdRef.current) setLoading(false);
     }
   }, [activityStatus, from, groupKey, limit, page, period, search, sort, to]);
 
@@ -184,6 +190,7 @@ export default function AdminStudentMonitoringPage() {
   }, [loadStudents]);
 
   const loadSummary = useCallback(async (silent = false) => {
+    const requestId = ++summaryRequestIdRef.current;
     if (!silent) setSummaryLoading(true);
     try {
       const baseParams = {
@@ -197,6 +204,7 @@ export default function AdminStudentMonitoringPage() {
         learningApi.getStudents({ ...baseParams, limit: 10, sort: 'study_asc' }),
         learningApi.getStudents({ ...baseParams, limit: 10, sort: 'last_activity_asc' }),
       ]);
+      if (requestId !== summaryRequestIdRef.current) return;
       const groupsData = groupsResponse.data || {};
       setGroupStudents(groupsData.students || []);
       setGroupSummaries(groupsData.groups || []);
@@ -204,9 +212,10 @@ export default function AdminStudentMonitoringPage() {
       setLeastStudents(leastResponse.data?.students || []);
       setStaleStudents((staleResponse.data?.students || []).filter(isStaleStudent));
     } catch (err) {
+      if (requestId !== summaryRequestIdRef.current) return;
       if (!silent) setError(err?.response?.data?.message || 'Không thể tải tổng quan theo nhóm.');
     } finally {
-      if (!silent) setSummaryLoading(false);
+      if (!silent && requestId === summaryRequestIdRef.current) setSummaryLoading(false);
     }
   }, [from, period, to]);
 
@@ -215,6 +224,13 @@ export default function AdminStudentMonitoringPage() {
     const timerId = window.setInterval(() => loadSummary(true), 30_000);
     return () => window.clearInterval(timerId);
   }, [loadSummary]);
+
+  useEffect(() => {
+    if (!groupKey || summaryLoading || groupSummaries.length === 0) return;
+    if (!groupSummaries.some((group) => group.groupKey === groupKey)) {
+      updateParams({ groupKey: '', page: 1 });
+    }
+  }, [groupKey, groupSummaries, summaryLoading]);
 
   const updateParams = (changes) => {
     const next = new URLSearchParams(searchParams);
@@ -252,6 +268,7 @@ export default function AdminStudentMonitoringPage() {
   }, [groupSearchInput, groupSummaries]);
 
   const loadGroupMembers = useCallback(async (groupKey, memberPage = 1) => {
+    const requestId = ++groupMembersRequestIdRef.current;
     setGroupMembersLoading(true);
     try {
       const response = await learningApi.getStudents({
@@ -263,13 +280,15 @@ export default function AdminStudentMonitoringPage() {
         activityStatus: 'all',
         sort: 'name_asc',
       });
+      if (requestId !== groupMembersRequestIdRef.current) return;
       setGroupMembers(response.data?.students || []);
       setGroupMembersPagination(response.data?.pagination || { page: memberPage, pages: 0, total: 0, returned: 0 });
     } catch (err) {
+      if (requestId !== groupMembersRequestIdRef.current) return;
       setError(err?.response?.data?.message || 'Không thể tải danh sách học viên trong nhóm.');
       setGroupMembers([]);
     } finally {
-      setGroupMembersLoading(false);
+      if (requestId === groupMembersRequestIdRef.current) setGroupMembersLoading(false);
     }
   }, [from, period, to]);
 
