@@ -387,6 +387,14 @@ export default function AdminStudentMonitoringPage() {
       </section>
 
       <div className="monitoring-table-container">
+        <div className="monitoring-table-heading">
+          <div>
+            <span className="monitoring-eyebrow">DANH SÁCH CẦN THEO DÕI</span>
+            <h2>Bảng chi tiết hoạt động học viên</h2>
+            <p>Giúp admin kiểm tra trạng thái, thời gian học và lần hoạt động gần nhất theo bộ lọc phía trên.</p>
+          </div>
+          <span className="monitoring-table-count">{pagination.total.toLocaleString('vi-VN')} học viên</span>
+        </div>
         {loading ? <div className="monitoring-table-skeleton" aria-label="Đang tải dữ liệu">{Array.from({ length: 6 }, (_, index) => <i key={index} />)}</div> : students.length === 0 ? <div className="admin-empty monitoring-empty-state"><strong>Không tìm thấy học viên</strong><span>Thử đổi bộ lọc hoặc từ khóa tìm kiếm.</span></div> : (
           <>
             {isCompactLayout ? <div className="monitoring-mobile-list monitoring-mobile-list--rendered">{students.map((student) => <article className="monitoring-mobile-card" key={student._id}><header><span className="monitoring-mobile-rank">#{student.rank}</span>{renderStudentIdentity(student)}{renderStatus(student)}</header><div className="monitoring-mobile-metrics"><div><span>Hôm nay</span><strong>{formatDuration(student.studyTodaySeconds)}</strong></div><div><span>{periodTitle}</span><strong>{formatDuration(student.periodStudySeconds)}</strong></div><div><span>TB / ngày</span><strong>{formatDuration(student.averageDailyStudySeconds)}</strong></div><div><span>Đã ghi nhận</span>{renderRecordedStudy(student)}</div></div><footer><span>{formatRelativeLastActive(student.lastActivityAt || student.presenceLastActiveAt)}</span><Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">Xem chi tiết</Link></footer></article>)}</div> : <div className="monitoring-table-scroll"><table className="monitoring-table monitoring-unified-table"><thead><tr><th className="monitoring-rank-heading">#</th><th>Học viên</th><th>Trạng thái</th><th>Hôm nay</th><th>{periodTitle}</th><th>TB / ngày học</th><th>Đã ghi nhận</th><th>Lần hoạt động gần nhất</th><th className="monitoring-action-heading">Thao tác</th></tr></thead><tbody>
