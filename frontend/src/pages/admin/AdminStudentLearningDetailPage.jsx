@@ -117,7 +117,14 @@ export default function AdminStudentLearningDetailPage() {
 
   const [dailyStudy, setDailyStudy] = useState(null);
   const [dailyStudyLoading, setDailyStudyLoading] = useState(false);
-  const [exerciseSubmissions, setExerciseSubmissions] = useState([]);
+  const [exerciseHistory, setExerciseHistory] = useState({
+    submissions: [],
+    legacyAttempts: [],
+    history: [],
+    catalog: [],
+    progress: [],
+    summary: null,
+  });
   const [exerciseLoading, setExerciseLoading] = useState(false);
   const [exerciseError, setExerciseError] = useState('');
 
@@ -206,11 +213,11 @@ export default function AdminStudentLearningDetailPage() {
     learningApi.getStudentExerciseSubmissions(studentId)
       .then((res) => {
         if (!active) return;
-        setExerciseSubmissions(res.data?.submissions || []);
+        setExerciseHistory(res.data || {});
       })
       .catch((err) => {
         if (active) {
-          setExerciseSubmissions([]);
+          setExerciseHistory({ submissions: [], legacyAttempts: [], history: [], catalog: [], progress: [], summary: null });
           setExerciseError(err?.response?.data?.message || 'Không thể tải lịch sử nộp bài tập.');
           console.warn('Failed to load exercise submissions:', err);
         }
@@ -241,12 +248,6 @@ export default function AdminStudentLearningDetailPage() {
   const { student, lastLearningActivity, learningOverview = {} } = detail;
   const weeklyStudyDays = createWeeklyStudyDays(dailyStudy);
   const maxWeeklyStudySeconds = Math.max(1, ...weeklyStudyDays.map((day) => day.activeSeconds));
-  const exerciseSummary = exerciseSubmissions.reduce((summary, submission) => ({
-    attempts: summary.attempts + 1,
-    questions: summary.questions + (Number(submission.total) || submission.questions?.length || 0),
-    correct: summary.correct + (Number(submission.correctCount) || 0),
-  }), { attempts: 0, questions: 0, correct: 0 });
-
   return (
     <div className="admin-page-container monitoring-page">
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -578,18 +579,15 @@ export default function AdminStudentLearningDetailPage() {
         <section aria-label="Lịch sử nộp bài tập">
           <div className="admin-exercise-history-heading">
             <h2>Lịch sử bài tập</h2>
-            {!exerciseLoading && !exerciseError && <span>{exerciseSubmissions.length} lượt nộp</span>}
+            {!exerciseLoading && !exerciseError && <span>{exerciseHistory.summary?.totalSubmissionCount ?? 0} lượt nộp</span>}
           </div>
-          {!exerciseLoading && !exerciseError && exerciseSubmissions.length > 0 && (
-            <div className="exercise-history-summary" aria-label="Tổng quan kết quả bài tập">
-              <div><strong>{exerciseSummary.attempts}</strong><span>lượt nộp</span></div>
-              <div><strong>{exerciseSummary.correct}/{exerciseSummary.questions}</strong><span>câu đúng</span></div>
-              <div><strong>{exerciseSummary.questions > 0 ? Math.round((exerciseSummary.correct / exerciseSummary.questions) * 100) : 0}%</strong><span>tỷ lệ đúng</span></div>
-              <p>Mở từng lượt làm bên dưới để xem học viên đã trả lời gì ở từng câu.</p>
-            </div>
-          )}
           <ExerciseSubmissionTree
-            submissions={exerciseSubmissions}
+            submissions={exerciseHistory.submissions}
+            legacyAttempts={exerciseHistory.legacyAttempts}
+            history={exerciseHistory.history}
+            catalog={exerciseHistory.catalog}
+            progress={exerciseHistory.progress}
+            summary={exerciseHistory.summary}
             loading={exerciseLoading}
             error={exerciseError}
           />

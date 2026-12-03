@@ -41,7 +41,7 @@ export const getLegacyStandardExerciseAttempts = async (studentId) => {
       maxScore: attempt.maxScore || attempt.assessment?.totalScore || 0,
       scorePercentage: attempt.scorePercentage ?? null,
       passed: typeof attempt.passed === 'boolean' ? attempt.passed : null,
-      duration: attempt.duration || 0,
+      duration: Number.isFinite(attempt.duration) ? attempt.duration : null,
       metadata: {
         legacyAttempt: true,
         assessmentType: attempt.assessment?.type || attempt.assessmentType || 'exercise',
