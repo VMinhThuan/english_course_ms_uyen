@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import learningApi from '../../api/learningApi.js';
 import PageHeader from '../../components/ui/PageHeader.jsx';
@@ -109,9 +109,15 @@ export default function AdminStudentMonitoringPage() {
   const [overview, setOverview] = useState(null);
   const [students, setStudents] = useState([]);
   const [groupStudents, setGroupStudents] = useState([]);
+  const [groupSummaries, setGroupSummaries] = useState([]);
   const [leastStudents, setLeastStudents] = useState([]);
   const [staleStudents, setStaleStudents] = useState([]);
   const [groupSummaryPagination, setGroupSummaryPagination] = useState({ total: 0, returned: 0, truncated: false });
+  const [expandedGroupKey, setExpandedGroupKey] = useState('');
+  const [groupMembers, setGroupMembers] = useState([]);
+  const [groupMembersPagination, setGroupMembersPagination] = useState({ page: 1, pages: 0, total: 0, returned: 0 });
+  const [groupMembersLoading, setGroupMembersLoading] = useState(false);
+  const [groupSearchInput, setGroupSearchInput] = useState('');
   const [pagination, setPagination] = useState({ page: 1, limit: DEFAULT_LIMIT, total: 0, pages: 0, returned: 0, truncated: false, maxAll: 1000 });
   const [filtersMeta, setFiltersMeta] = useState({ period: 'week', startDateKey: '', endDateKey: '' });
   const [loading, setLoading] = useState(true);
@@ -128,6 +134,7 @@ export default function AdminStudentMonitoringPage() {
   const activityStatus = searchParams.get('activityStatus') || 'all';
   const sort = searchParams.get('sort') || 'study_desc';
   const limit = searchParams.get('limit') || DEFAULT_LIMIT;
+  const groupKey = searchParams.get('groupKey') || '';
   const [searchInput, setSearchInput] = useState(search);
 
   useEffect(() => setSearchInput(search), [search]);
@@ -155,6 +162,7 @@ export default function AdminStudentMonitoringPage() {
         limit,
         search,
         period,
+        ...(groupKey ? { groupKey } : {}),
         ...(period === 'custom' ? { from, to } : {}),
         activityStatus,
         sort,
@@ -167,7 +175,7 @@ export default function AdminStudentMonitoringPage() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [activityStatus, from, limit, page, period, search, sort, to]);
+  }, [activityStatus, from, groupKey, limit, page, period, search, sort, to]);
 
   useEffect(() => { loadStudents(); }, [loadStudents]);
   useEffect(() => {
@@ -191,6 +199,7 @@ export default function AdminStudentMonitoringPage() {
       ]);
       const groupsData = groupsResponse.data || {};
       setGroupStudents(groupsData.students || []);
+      setGroupSummaries(groupsData.groups || []);
       setGroupSummaryPagination(groupsData.pagination || { total: 0, returned: 0, truncated: false });
       setLeastStudents(leastResponse.data?.students || []);
       setStaleStudents((staleResponse.data?.students || []).filter(isStaleStudent));
@@ -216,7 +225,7 @@ export default function AdminStudentMonitoringPage() {
     setSearchParams(next);
   };
 
-  const applySearch = (value) => updateParams({ search: value.trim(), page: 1 });
+  const applySearch = (value) => updateParams({ search: value.trim(), groupKey: '', page: 1 });
   const handleSearchSubmit = (event) => { event.preventDefault(); applySearch(searchInput); };
   const handlePeriodChange = (value) => {
     const changes = { period: value, page: 1 };
@@ -236,26 +245,45 @@ export default function AdminStudentMonitoringPage() {
     ? `${formatDateKey(filtersMeta.startDateKey)} – ${formatDateKey(filtersMeta.endDateKey)}`
     : 'Tất cả dữ liệu đã ghi nhận';
   const maxVisibleStudySeconds = useMemo(() => Math.max(1, ...students.map((student) => Number(student.periodStudySeconds) || 0)), [students]);
-  const groupedStudents = useMemo(() => {
-    const groups = new Map();
-    groupStudents.forEach((student) => {
-      const name = String(student.groupName || '').trim() || 'Chưa phân nhóm';
-      if (!groups.has(name)) groups.set(name, { name, students: [], totalSeconds: 0, activeCount: 0 });
-      const group = groups.get(name);
-      group.students.push(student);
-      group.totalSeconds += Number(student.periodStudySeconds) || 0;
-      if (student.activityStatus === 'ACTIVE') group.activeCount += 1;
-    });
-    return [...groups.values()]
-      .map((group) => ({
-        ...group,
-        studentCount: group.students.length,
-        students: [...group.students]
-          .sort((a, b) => (Number(b.periodStudySeconds) || 0) - (Number(a.periodStudySeconds) || 0) || String(a.fullName || '').localeCompare(String(b.fullName || ''), 'vi'))
-          .slice(0, 3),
-      }))
-      .sort((a, b) => b.totalSeconds - a.totalSeconds || a.name.localeCompare(b.name, 'vi'));
-  }, [groupStudents]);
+  const visibleGroupSummaries = useMemo(() => {
+    const query = groupSearchInput.trim().toLocaleLowerCase('vi');
+    if (!query) return groupSummaries;
+    return groupSummaries.filter((group) => String(group.groupName || '').toLocaleLowerCase('vi').includes(query));
+  }, [groupSearchInput, groupSummaries]);
+
+  const loadGroupMembers = useCallback(async (groupKey, memberPage = 1) => {
+    setGroupMembersLoading(true);
+    try {
+      const response = await learningApi.getStudents({
+        groupKey,
+        page: memberPage,
+        limit: 10,
+        period,
+        ...(period === 'custom' ? { from, to } : {}),
+        activityStatus: 'all',
+        sort: 'name_asc',
+      });
+      setGroupMembers(response.data?.students || []);
+      setGroupMembersPagination(response.data?.pagination || { page: memberPage, pages: 0, total: 0, returned: 0 });
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Không thể tải danh sách học viên trong nhóm.');
+      setGroupMembers([]);
+    } finally {
+      setGroupMembersLoading(false);
+    }
+  }, [from, period, to]);
+
+  const toggleGroup = (groupKey) => {
+    if (expandedGroupKey === groupKey) {
+      setExpandedGroupKey('');
+      setGroupMembers([]);
+      return;
+    }
+    setExpandedGroupKey(groupKey);
+    loadGroupMembers(groupKey, 1);
+  };
+
+  const filterByGroup = (groupKey) => updateParams({ groupKey, search: '', page: 1 });
 
   const renderAvatar = (student) => (
     student.avatar
@@ -298,7 +326,7 @@ export default function AdminStudentMonitoringPage() {
       <div className="monitoring-header"><PageHeader title="Tiến độ học tập" subtitle="Theo dõi toàn bộ học viên, thời gian học và hoạt động gần nhất trong một bảng quản lý thống nhất." /></div>
 
       <section className="monitoring-kpi-grid" aria-label="Chỉ số hoạt động học tập">
-        <div className="kpi-card"><span className="kpi-card-label">Tổng học viên</span><strong className="kpi-card-value">{overviewLoading ? '...' : (overview?.totalStudents ?? 0)}</strong><span className="kpi-card-sub">Toàn hệ thống</span></div>
+        <div className="kpi-card"><span className="kpi-card-label">Học viên trong phạm vi</span><strong className="kpi-card-value">{overviewLoading ? '...' : (overview?.totalStudents ?? 0)}</strong><span className="kpi-card-sub">{overviewLoading ? 'Đang kiểm tra phạm vi' : `${overview?.totalStudentAccounts ?? overview?.totalStudents ?? 0} tài khoản · ${overview?.excludedRejectedStudents ?? 0} bị từ chối không tính`}</span></div>
         <div className="kpi-card"><span className="kpi-card-label">Đang hoạt động</span><strong className="kpi-card-value kpi-card-value--active">{overviewLoading ? '...' : (overview?.currentlyActiveStudents ?? 0)}</strong><span className="kpi-card-sub">Online trong 45 giây gần nhất</span></div>
         <div className="kpi-card"><span className="kpi-card-label">Không hoạt động</span><strong className="kpi-card-value kpi-card-value--inactive">{overviewLoading ? '...' : (overview?.currentlyInactiveStudents ?? 0)}</strong><span className="kpi-card-sub">Không có hoạt động gần đây</span></div>
         <div className="kpi-card"><span className="kpi-card-label">Thời gian TB mỗi ngày học</span><strong className="kpi-card-value kpi-card-value--duration">{overviewLoading ? '...' : formatDuration(overview?.averageDailyStudySeconds ?? 0)}</strong><span className="kpi-card-sub">30 ngày gần nhất · ngày có học</span></div>
@@ -308,8 +336,8 @@ export default function AdminStudentMonitoringPage() {
         <div className="monitoring-controls-heading"><div><span className="monitoring-eyebrow">BẢNG CHI TIẾT THEO THỜI GIAN HỌC</span><h2>{periodTitle}</h2></div><span className="monitoring-period-chip">{periodRange}</span></div>
         <div className="monitoring-controls-grid">
           <form className="monitoring-search-box" onSubmit={handleSearchSubmit}>
-            <label htmlFor="learning-progress-search">Tìm học viên</label>
-            <div className="monitoring-search-input-wrap"><input id="learning-progress-search" type="search" aria-label="Tìm theo tên, email hoặc mã học viên" placeholder="Tên, email hoặc mã học viên..." value={searchInput} onChange={(event) => setSearchInput(event.target.value)} />{searchInput && <button type="button" className="monitoring-search-clear" onClick={handleClearSearch} title="Xóa tìm kiếm" aria-label="Xóa tìm kiếm">×</button>}</div>
+            <label htmlFor="learning-progress-search">Tìm học viên hoặc nhóm</label>
+            <div className="monitoring-search-input-wrap"><input id="learning-progress-search" type="search" aria-label="Tìm theo tên, email, mã học viên hoặc nhóm" placeholder="Tên, email, mã học viên hoặc nhóm..." value={searchInput} onChange={(event) => setSearchInput(event.target.value)} />{searchInput && <button type="button" className="monitoring-search-clear" onClick={handleClearSearch} title="Xóa tìm kiếm" aria-label="Xóa tìm kiếm">×</button>}</div>
             <button type="submit" className="monitoring-search-submit">Tìm kiếm</button>
           </form>
           <label className="monitoring-control-field"><span>Khoảng thời gian</span><select value={period} onChange={(event) => handlePeriodChange(event.target.value)}><option value="today">Hôm nay</option><option value="week">Tuần này</option><option value="month">Tháng này</option><option value="all">Toàn thời gian</option><option value="custom">Khoảng tùy chọn</option></select></label>
@@ -324,9 +352,13 @@ export default function AdminStudentMonitoringPage() {
 
       {error && <div className="admin-error">{error}</div>}
       <section className="monitoring-summary-section" aria-label="Tổng quan theo nhóm và học viên cần chú ý">
-        <div className="monitoring-summary-heading"><div><span className="monitoring-eyebrow">TỔNG QUAN DỄ THEO DÕI</span><h2>Học viên theo nhóm</h2></div><span>{groupSummaryPagination.total.toLocaleString('vi-VN')} học viên · {groupedStudents.length} nhóm</span></div>
+        <div className="monitoring-summary-heading"><div><span className="monitoring-eyebrow">TỔNG QUAN DỄ THEO DÕI</span><h2>Học viên theo nhóm</h2></div><span>{groupSummaryPagination.total.toLocaleString('vi-VN')} học viên · {groupSummaries.length} nhóm chuẩn hóa</span></div>
         {groupSummaryPagination.truncated && <div className="monitoring-limit-warning" role="status">Tổng quan đang hiển thị {groupSummaryPagination.returned.toLocaleString('vi-VN')} / {groupSummaryPagination.total.toLocaleString('vi-VN')} học viên. Các bảng xếp hạng vẫn lấy đúng Top 10; dùng bảng chi tiết để phân trang đầy đủ.</div>}
-        {summaryLoading ? <div className="monitoring-summary-skeleton" aria-label="Đang tải tổng quan theo nhóm"><i /><i /><i /></div> : groupedStudents.length === 0 ? <div className="monitoring-empty-summary">Chưa có dữ liệu nhóm học viên.</div> : <div className="monitoring-group-grid">{groupedStudents.map((group) => <details className="monitoring-group-card" key={group.name}><summary><div><strong>{group.name}</strong><span>{group.studentCount} học viên · xem 3 tiêu biểu</span></div><div className="monitoring-group-meta"><b>{group.activeCount} online</b><strong>{formatDuration(group.totalSeconds)}</strong></div></summary><div className="monitoring-group-preview">{group.students.map((student, index) => renderInsightRow(student, index, `group-${group.name}`))}<button type="button" className="monitoring-group-filter" onClick={() => updateParams({ search: group.name, page: 1 })}>Lọc nhóm này</button></div></details>)}</div>}
+        <div className="monitoring-group-toolbar"><label htmlFor="group-summary-search">Tìm trong danh sách nhóm</label><input id="group-summary-search" type="search" value={groupSearchInput} onChange={(event) => setGroupSearchInput(event.target.value)} placeholder="Ví dụ: Nhóm 45" /><span>{visibleGroupSummaries.length} nhóm</span></div>
+        {summaryLoading ? <div className="monitoring-summary-skeleton" aria-label="Đang tải tổng quan theo nhóm"><i /><i /><i /></div> : visibleGroupSummaries.length === 0 ? <div className="monitoring-empty-summary">Chưa có nhóm phù hợp với bộ lọc.</div> : <div className="monitoring-group-table-wrap"><table className="monitoring-group-table"><thead><tr><th>Tên nhóm</th><th>Tổng HV</th><th>Online</th><th>Đã học hôm nay</th><th>Chưa học hôm nay</th><th>Tổng thời gian</th><th>TB / học viên</th><th>Thao tác</th></tr></thead><tbody>{visibleGroupSummaries.map((group) => <Fragment key={group.groupKey}>
+          <tr key={group.groupKey} className={expandedGroupKey === group.groupKey ? 'is-expanded' : ''}><td><div className="monitoring-group-name"><span className={`monitoring-group-status-dot ${group.normalizationStatus === 'NEEDS_REVIEW' ? 'is-review' : ''}`} aria-hidden="true" /><div><strong>{group.groupName}</strong>{group.normalizationStatus === 'NEEDS_REVIEW' && <small>Cần admin xác nhận</small>}</div></div></td><td><strong>{group.totalStudents}</strong></td><td><span className="monitoring-group-positive">{group.onlineStudents}</span></td><td><span className="monitoring-group-positive">{group.studiedTodayStudents}</span></td><td><span className="monitoring-group-muted">{group.notStudiedTodayStudents}</span></td><td>{formatDuration(group.totalStudySeconds)}</td><td>{formatDuration(group.averageStudySeconds)}</td><td><div className="monitoring-group-actions"><button type="button" className="monitoring-group-expand" onClick={() => toggleGroup(group.groupKey)} aria-expanded={expandedGroupKey === group.groupKey}>{expandedGroupKey === group.groupKey ? 'Thu gọn' : 'Xem học viên'}</button><button type="button" className="monitoring-group-filter" onClick={() => filterByGroup(group.groupKey)}>Lọc nhóm</button></div></td></tr>
+          {expandedGroupKey === group.groupKey && <tr key={`${group.groupKey}-members`} className="monitoring-group-members-row"><td colSpan="8"><div className="monitoring-group-members"><div className="monitoring-group-members-heading"><strong>{group.groupName}</strong><span>{group.totalStudents} học viên · hiển thị {groupMembersPagination.returned || 0}/{groupMembersPagination.total || group.totalStudents}</span></div>{groupMembersLoading ? <div className="monitoring-group-members-loading">Đang tải học viên...</div> : <><div className="monitoring-group-members-list">{groupMembers.map((student) => <div className="monitoring-group-member" key={student._id}>{renderAvatar(student)}<div><Link to={`/admin/learning-progress/students/${student._id}`}>{student.fullName || 'Chưa đặt tên'}</Link><small>{student.email} · {formatDuration(student.periodStudySeconds)}</small></div><span className={`monitoring-group-member-status ${student.activityStatus === 'ACTIVE' ? 'is-active' : ''}`}>{student.activityStatus === 'ACTIVE' ? 'Online' : 'Offline'}</span></div>)}</div>{groupMembersPagination.pages > 1 && <div className="monitoring-group-members-pagination"><button type="button" disabled={groupMembersPagination.page <= 1} onClick={() => loadGroupMembers(group.groupKey, groupMembersPagination.page - 1)}>‹</button><span>Trang {groupMembersPagination.page}/{groupMembersPagination.pages}</span><button type="button" disabled={groupMembersPagination.page >= groupMembersPagination.pages} onClick={() => loadGroupMembers(group.groupKey, groupMembersPagination.page + 1)}>›</button></div>}</>}</div></td></tr>}
+        </Fragment>)}</tbody></table></div>}
       </section>
 
       <section className="monitoring-insight-grid" aria-label="Xếp hạng và học viên cần theo dõi">

@@ -1,5 +1,9 @@
 import User from '../models/User.js';
-import { isValidStudentGroupName, normalizeStudentGroupName } from '../utils/studentGroupName.js';
+import {
+  getStudentGroupIdentity,
+  isValidStudentGroupName,
+  normalizeStudentGroupForStorage,
+} from '../utils/studentGroupName.js';
 
 const STUDENT_SELECT = 'fullName email username phoneNumber groupName role status isActive createdAt updatedAt approvedAt lastLoginAt';
 const STUDENT_STATUSES = new Set(['pending', 'active', 'rejected', 'suspended']);
@@ -37,13 +41,20 @@ const parseBoundedInteger = (value, fallback, maximum) => {
 };
 
 const safeStudent = (student) => ({
+  ...(() => {
+    const group = getStudentGroupIdentity(student.groupName);
+    return {
+      groupKey: group.groupKey,
+      groupNormalizationStatus: group.normalizationStatus,
+    };
+  })(),
   _id: student._id,
   id: student._id,
   fullName: student.fullName,
   email: student.email,
   username: student.username || '',
   phoneNumber: student.phoneNumber || '',
-  groupName: student.groupName || '',
+  groupName: getStudentGroupIdentity(student.groupName).canonicalName,
   role: student.role,
   status: student.status,
   isActive: student.isActive,
@@ -82,6 +93,17 @@ export const getStudents = async (req, res, next) => {
         { groupName: searchRegex },
         { phoneNumber: searchRegex },
       ];
+      const searchGroupIdentity = getStudentGroupIdentity(search);
+      if (searchGroupIdentity.normalizationStatus === 'CANONICAL') {
+        const matchingGroupStudents = await User.find({ role: 'student' }).select('_id groupName').lean();
+        query.$or.push({
+          _id: {
+            $in: matchingGroupStudents
+              .filter((student) => getStudentGroupIdentity(student.groupName).groupKey === searchGroupIdentity.groupKey)
+              .map((student) => student._id),
+          },
+        });
+      }
     }
 
     const pageNum = parseBoundedInteger(page, 1, 1000000);
@@ -138,7 +160,7 @@ export const createStudent = async (req, res, next) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const groupName = req.body?.groupName === undefined ? '' : normalizeStudentGroupName(req.body.groupName);
+    const groupName = req.body?.groupName === undefined ? '' : normalizeStudentGroupForStorage(req.body.groupName);
     const errors = {};
 
     if (!fullName) errors.fullName = 'Vui lòng nhập họ và tên.';
@@ -204,7 +226,7 @@ export const updateStudentGroup = async (req, res, next) => {
       return res.status(400).json({ status: 'error', code: 'INVALID_STUDENT_ID', message: 'Mã học viên không hợp lệ.' });
     }
 
-    const groupName = normalizeStudentGroupName(req.body?.groupName);
+    const groupName = normalizeStudentGroupForStorage(req.body?.groupName);
     if (!isValidStudentGroupName(groupName)) {
       return res.status(400).json({ status: 'error', code: 'INVALID_GROUP_NAME', message: 'Tên nhóm không được vượt quá 100 ký tự hoặc chứa ký tự không hợp lệ.' });
     }

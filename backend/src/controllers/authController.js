@@ -27,7 +27,7 @@ import {
     isRefreshRotationEnabled,
     isStudentSessionEnforcementEnabled,
 } from '../security/authSession.js';
-import { isValidStudentGroupName, normalizeStudentGroupName } from '../utils/studentGroupName.js';
+import { getStudentGroupIdentity, isValidStudentGroupName, normalizeStudentGroupForStorage } from '../utils/studentGroupName.js';
 
 const findUserWithAuthSession = async (userId) => {
     const query = User.findById(userId);
@@ -40,7 +40,7 @@ const findUserWithAuthSession = async (userId) => {
 export const register = async(req, res, next) => {
     try {
         const { email, password, fullName, phoneNumber, groupName } = req.body;
-        const normalizedGroupName = groupName === undefined ? '' : normalizeStudentGroupName(groupName);
+        const normalizedGroupName = groupName === undefined ? '' : normalizeStudentGroupForStorage(groupName);
 
         if (!isValidStudentGroupName(normalizedGroupName)) {
             return res.status(400).json({
@@ -97,7 +97,7 @@ export const register = async(req, res, next) => {
                     id: user._id,
                     email: user.email,
                     fullName: user.fullName,
-                    groupName: user.groupName || '',
+                    groupName: getStudentGroupIdentity(user.groupName).canonicalName,
                     role: user.role,
                     status: user.status,
                 },
@@ -249,7 +249,7 @@ export const login = async(req, res, next) => {
                     id: user._id,
                     email: user.email,
                     fullName: user.fullName,
-                    groupName: user.groupName || '',
+                    groupName: getStudentGroupIdentity(user.groupName).canonicalName,
                     role: user.role,
                     status: user.status,
                 },
@@ -569,7 +569,7 @@ export const updateProfile = async (req, res, next) => {
         }
 
         if (groupName !== undefined) {
-            const normalizedGroupName = normalizeStudentGroupName(groupName);
+            const normalizedGroupName = normalizeStudentGroupForStorage(groupName);
             if (!isValidStudentGroupName(normalizedGroupName)) {
                 return res.status(400).json({
                     status: 'error',
@@ -591,7 +591,7 @@ export const updateProfile = async (req, res, next) => {
                     email: user.email,
                     fullName: user.fullName,
                     phoneNumber: user.phoneNumber,
-                    groupName: user.groupName || '',
+                    groupName: getStudentGroupIdentity(user.groupName).canonicalName,
                     role: user.role,
                     status: user.status,
                 },

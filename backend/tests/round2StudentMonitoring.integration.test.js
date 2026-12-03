@@ -336,6 +336,22 @@ test('Round 2 Student Learning Monitoring Suite', async (t) => {
     assert.equal(cappedAll.json.data.pagination.truncated, false);
     assert.equal(cappedAll.json.data.pagination.maxAll, 1000);
 
+    const aliasStudentA = await User.create({
+      email: 'alias-group-a@r2.test', password: 'password123', fullName: 'Alias Group A', username: 'aliasgroupa',
+      groupName: '45', role: 'student', status: 'active', isActive: true,
+    });
+    const aliasStudentB = await User.create({
+      email: 'alias-group-b@r2.test', password: 'password123', fullName: 'Alias Group B', username: 'aliasgroupb',
+      groupName: 'Nhóm 45', role: 'student', status: 'active', isActive: true,
+    });
+    const grouped = await request('/api/v1/admin/learning/students?limit=all', { token: adminToken });
+    assert.equal(grouped.response.status, 200);
+    const canonicalGroup = grouped.json.data.groups.find((group) => group.groupKey === 'group:45');
+    assert.equal(canonicalGroup.totalStudents, 2);
+    assert.equal(grouped.json.data.groups.reduce((sum, group) => sum + group.totalStudents, 0), grouped.json.data.pagination.total);
+    const groupedMembers = await request('/api/v1/admin/learning/students?groupKey=group:45&limit=all', { token: adminToken });
+    assert.deepEqual(new Set(groupedMembers.json.data.students.map((student) => student._id)), new Set([String(aliasStudentA._id), String(aliasStudentB._id)]));
+
     // Filter by status: in_progress
     const resFilter = await request('/api/v1/admin/learning/students?status=in_progress', { token: adminToken });
     assert.equal(resFilter.json.data.students.length, 1);
