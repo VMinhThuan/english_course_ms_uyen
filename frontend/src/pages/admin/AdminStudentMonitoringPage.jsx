@@ -285,11 +285,30 @@ export default function AdminStudentMonitoringPage() {
 
   const filterByGroup = (groupKey) => updateParams({ groupKey, search: '', page: 1 });
 
-  const renderAvatar = (student) => (
-    student.avatar
-      ? <img className="student-avatar-thumb" src={student.avatar} alt="" />
-      : <div className="student-avatar-thumb">{(student.fullName || student.email || 'H').charAt(0).toUpperCase()}</div>
-  );
+  const getStudentInitials = (student) => {
+    const source = String(student.fullName || student.email || student.avatar || 'H').trim();
+    const words = source.split(/\s+/).filter(Boolean);
+    return words.length > 1
+      ? `${words[0].charAt(0)}${words[words.length - 1].charAt(0)}`.toUpperCase()
+      : source.slice(0, 2).toUpperCase();
+  };
+
+  const renderAvatar = (student) => {
+    const avatarValue = typeof student.avatar === 'string' ? student.avatar.trim() : '';
+    const hasImageAvatar = /^(https?:\/\/|data:image\/|blob:|\/)/i.test(avatarValue);
+
+    if (!hasImageAvatar) {
+      return <div className="student-avatar-thumb" aria-hidden="true">{getStudentInitials(student)}</div>;
+    }
+
+    return <span className="student-avatar-thumb student-avatar-thumb--image">
+      <img src={avatarValue} alt="" onError={(event) => {
+        event.currentTarget.hidden = true;
+        event.currentTarget.nextElementSibling.hidden = false;
+      }} />
+      <span hidden aria-hidden="true">{getStudentInitials(student)}</span>
+    </span>;
+  };
   const renderStatus = (student) => (
     <span className={`activity-status-badge ${student.activityStatus === 'ACTIVE' ? 'is-active' : 'is-inactive'}`}>
       <i aria-hidden="true" />

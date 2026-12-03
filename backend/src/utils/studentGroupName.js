@@ -12,6 +12,16 @@ const foldGroupText = (value) => collapseWhitespace(value)
   .replace(/đ/gi, 'd')
   .toLocaleLowerCase('vi');
 
+const GROUP_MARKER_BOUNDARY = '[^\\p{L}\\p{N}]';
+const GROUP_FROM_NAME_PATTERN = new RegExp(
+  `(?:^|${GROUP_MARKER_BOUNDARY})(?:nhom|lop)(?:\\s+(?:toeic|toiec|nhom|lop))*\\s*(\\d{1,6})(?:\\s+(?:toeic|toiec))?$`,
+  'u',
+);
+const REVERSED_GROUP_FROM_NAME_PATTERN = new RegExp(
+  `(?:^|${GROUP_MARKER_BOUNDARY})toeic\\s+(?:nhom|lop)(?:\\s+(?:toeic|toiec|nhom|lop))*\\s*(\\d{1,6})(?:\\s+(?:toeic|toiec))?$`,
+  'u',
+);
+
 const safeRawGroupName = (value) => (typeof value === 'string' ? collapseWhitespace(value) : '');
 
 const getNumericAlias = (folded) => {
@@ -61,6 +71,21 @@ export const getStudentGroupIdentity = (value) => {
     normalizationStatus: isKnownDescriptiveGroup ? 'CUSTOM' : (looksLikeIncompleteOrAmbiguousNumericGroup ? 'NEEDS_REVIEW' : 'CUSTOM'),
     normalizedText: folded,
   };
+};
+
+/**
+ * Finds an explicit numeric group marker in a student's name.
+ * Only markers at the end of the name are accepted to avoid treating
+ * descriptive names such as "Lớp TOEIC 500 Cơ bản" as group 500.
+ */
+export const extractStudentGroupNumberFromName = (value) => {
+  const folded = foldGroupText(value)
+    .replace(/[–—]/gu, '-')
+    .replace(/_/gu, ' ');
+  const match = folded.match(GROUP_FROM_NAME_PATTERN) || folded.match(REVERSED_GROUP_FROM_NAME_PATTERN);
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number >= 1 ? number : null;
 };
 
 export const normalizeStudentGroupName = (value) =>

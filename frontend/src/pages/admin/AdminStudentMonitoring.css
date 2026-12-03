@@ -1273,7 +1273,7 @@
 }
 
 .monitoring-group-members {
-  padding: 14px 16px 15px 42px;
+  padding: 16px 20px 18px;
   border-top: 1px solid var(--brand-border-light);
 }
 
@@ -1302,25 +1302,57 @@
 
 .monitoring-group-members-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .monitoring-group-member {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
-  padding: 8px 9px;
+  min-height: 60px;
+  padding: 9px 11px;
   border: 1px solid var(--brand-border-light);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--brand-surface);
+  box-shadow: 0 2px 8px rgba(75, 64, 53, 0.03);
+  transition: border-color .18s ease, background-color .18s ease;
+}
+
+.monitoring-group-member:hover {
+  border-color: var(--brand-border);
+  background: #fffdf9;
 }
 
 .monitoring-group-member .student-avatar-thumb {
-  width: 28px;
-  height: 28px;
-  font-size: 10px;
+  width: 36px;
+  height: 36px;
+  font-size: 11px;
+  letter-spacing: .01em;
+}
+
+.student-avatar-thumb--image {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.student-avatar-thumb--image img,
+.student-avatar-thumb--image > span {
+  grid-area: 1 / 1;
+}
+
+.student-avatar-thumb--image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.student-avatar-thumb--image > span {
+  color: inherit;
+  font: inherit;
 }
 
 .monitoring-group-member > div {
@@ -1353,13 +1385,30 @@
 }
 
 .monitoring-group-member-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--brand-muted);
   font-size: 10px;
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.monitoring-group-member-status::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #b9b1a7;
+  content: '';
 }
 
 .monitoring-group-member-status.is-active {
   color: #237347;
+}
+
+.monitoring-group-member-status.is-active::before {
+  background: #2b7a4b;
+  box-shadow: 0 0 0 3px #e7f4eb;
 }
 
 .monitoring-group-members-pagination {

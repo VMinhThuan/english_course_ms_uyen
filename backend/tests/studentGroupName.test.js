@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   compareStudentGroupIdentities,
+  extractStudentGroupNumberFromName,
   getStudentGroupIdentity,
   normalizeStudentGroupForStorage,
   normalizeStudentGroupName,
@@ -49,4 +50,20 @@ test('numeric groups sort naturally and unassigned stays last', () => {
     'Lớp TOEIC 500 Cơ bản',
     'Chưa phân nhóm',
   ]);
+});
+
+test('explicit group markers in student names can be migrated safely', () => {
+  const cases = [
+    ['Phương Mai- Nhóm  47', 47],
+    ['Nguyễn Phương Thảo - nhóm Toeic 47', 47],
+    ['Châu Bình Nguyên - Nhóm TOEIC 48', 48],
+    ['Nguyễn Ngọc Lan Thanh toeic nhóm 47', 47],
+    ['Phạm Ngọc Phương Di_nhóm 48 toeic', 48],
+    ['Tương Vy lớp 46', 46],
+    ['Lớp TOEIC 500 Cơ bản', null],
+    ['Nguyễn Văn A 2024', null],
+  ];
+  for (const [name, expected] of cases) {
+    assert.equal(extractStudentGroupNumberFromName(name), expected, name);
+  }
 });

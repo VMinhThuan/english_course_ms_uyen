@@ -49,6 +49,8 @@
     "learning-session:index": "node src/scripts/ensureSingleActiveLearningSessionIndex.js",
     "round2:indexes": "node src/scripts/auditRound2Indexes.js",
     "groups:audit": "node src/scripts/auditStudentGroups.js",
+    "groups:assign-from-name": "node src/scripts/assignStudentGroupsFromNames.js",
+    "students:purge-disabled": "node src/scripts/purgeStudentAccounts.js",
     "grammar-exercises:import-seed": "node src/scripts/importGrammarExerciseSeed.js",
     "seed:toeic-listening": "node src/scripts/seedToeicListening.js"
   },
