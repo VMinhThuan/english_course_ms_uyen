@@ -139,6 +139,10 @@ export default function AdminStudentMonitoringPage() {
   const limit = searchParams.get('limit') || DEFAULT_LIMIT;
   const groupKey = searchParams.get('groupKey') || '';
   const [searchInput, setSearchInput] = useState(search);
+  const activeGroupKey = useMemo(() => {
+    if (!groupKey || summaryLoading || groupSummaries.length === 0) return '';
+    return groupSummaries.some((group) => group.groupKey === groupKey) ? groupKey : '';
+  }, [groupKey, groupSummaries, summaryLoading]);
 
   useEffect(() => setSearchInput(search), [search]);
 
@@ -166,7 +170,7 @@ export default function AdminStudentMonitoringPage() {
         limit,
         search,
         period,
-        ...(groupKey ? { groupKey } : {}),
+        ...(activeGroupKey ? { groupKey: activeGroupKey } : {}),
         ...(period === 'custom' ? { from, to } : {}),
         activityStatus,
         sort,
@@ -181,7 +185,7 @@ export default function AdminStudentMonitoringPage() {
     } finally {
       if (!silent && requestId === studentsRequestIdRef.current) setLoading(false);
     }
-  }, [activityStatus, from, groupKey, limit, page, period, search, sort, to]);
+  }, [activityStatus, activeGroupKey, from, limit, page, period, search, sort, to]);
 
   useEffect(() => { loadStudents(); }, [loadStudents]);
   useEffect(() => {
@@ -227,10 +231,10 @@ export default function AdminStudentMonitoringPage() {
 
   useEffect(() => {
     if (!groupKey || summaryLoading || groupSummaries.length === 0) return;
-    if (!groupSummaries.some((group) => group.groupKey === groupKey)) {
+    if (!activeGroupKey) {
       updateParams({ groupKey: '', page: 1 });
     }
-  }, [groupKey, groupSummaries, summaryLoading]);
+  }, [activeGroupKey, groupKey, groupSummaries.length, summaryLoading]);
 
   const updateParams = (changes) => {
     const next = new URLSearchParams(searchParams);
