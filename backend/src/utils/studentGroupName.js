@@ -21,6 +21,18 @@ const REVERSED_GROUP_FROM_NAME_PATTERN = new RegExp(
   `(?:^|${GROUP_MARKER_BOUNDARY})toeic\\s+(?:nhom|lop)(?:\\s+(?:toeic|toiec|nhom|lop))*\\s*(\\d{1,6})(?:\\s+(?:toeic|toiec))?$`,
   'u',
 );
+const TOEIC_GROUP_FROM_NAME_PATTERN = new RegExp(
+  `(?:^|${GROUP_MARKER_BOUNDARY})(?:toeic|toiec)\\s*(\\d{1,6})(?:\\s+(?:toeic|toiec))?$`,
+  'u',
+);
+const COURSE_GROUP_FROM_NAME_PATTERN = new RegExp(
+  `(?:^|${GROUP_MARKER_BOUNDARY})(?:khoa|k)\\s*(\\d{1,6})$`,
+  'u',
+);
+const BARE_MIGRATABLE_GROUP_FROM_NAME_PATTERN = new RegExp(
+  `(?:^|${GROUP_MARKER_BOUNDARY})(47|48)$`,
+  'u',
+);
 
 const safeRawGroupName = (value) => (typeof value === 'string' ? collapseWhitespace(value) : '');
 
@@ -82,7 +94,11 @@ export const extractStudentGroupNumberFromName = (value) => {
   const folded = foldGroupText(value)
     .replace(/[–—]/gu, '-')
     .replace(/_/gu, ' ');
-  const match = folded.match(GROUP_FROM_NAME_PATTERN) || folded.match(REVERSED_GROUP_FROM_NAME_PATTERN);
+  const match = folded.match(GROUP_FROM_NAME_PATTERN)
+    || folded.match(REVERSED_GROUP_FROM_NAME_PATTERN)
+    || folded.match(TOEIC_GROUP_FROM_NAME_PATTERN)
+    || folded.match(COURSE_GROUP_FROM_NAME_PATTERN)
+    || folded.match(BARE_MIGRATABLE_GROUP_FROM_NAME_PATTERN);
   if (!match) return null;
   const number = Number(match[1]);
   return Number.isSafeInteger(number) && number >= 1 ? number : null;
