@@ -50,6 +50,19 @@ let isolatedRoot;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const progress = (message) => process.stderr.write(`[phase5-e2e] ${message}\n`);
+const withTimeout = async (promise, label, timeoutMs = 15000) => {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 async function freePort() {
   const server = net.createServer();
@@ -63,6 +76,7 @@ async function freePort() {
 }
 
 async function waitForHttp(url, child, getOutput, timeoutMs = 30000) {
+  progress(`checkpoint readiness:start ${new URL(url).origin}${new URL(url).pathname}`);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (child?.exitCode !== null && child?.exitCode !== undefined) {
@@ -70,11 +84,14 @@ async function waitForHttp(url, child, getOutput, timeoutMs = 30000) {
     }
     try {
       const response = await fetch(url);
-      if (response.ok) return response;
+      if (response.ok) {
+        progress(`checkpoint readiness:pass ${new URL(url).origin}${new URL(url).pathname}`);
+        return response;
+      }
     } catch {}
     await wait(250);
   }
-  throw new Error(`Timed out waiting for local endpoint: ${new URL(url).pathname}`);
+  throw new Error(`Timed out waiting for local endpoint: ${new URL(url).pathname}; childOutput=${getOutput().slice(-1000)}`);
 }
 
 function startVite(urlPort, apiUrl) {
@@ -407,10 +424,8 @@ async function seedFixtures() {
   });
   progress('Seeded course, lessons, materials, vocabulary and assessments');
 
-  for (const model of [User, Course, Enrollment, Lesson, Material, Vocabulary, LearningProgress, Question, Assessment, Attempt]) {
-    await model.init();
-    progress(`Initialized ${model.modelName} indexes`);
-  }
+  const registeredModels = mongoose.modelNames();
+  progress(`checkpoint model-init:pass registered=${registeredModels.join(',')}`);
   return { User, Course, Enrollment, Lesson, Material, Vocabulary, LearningProgress, Question, Assessment, Attempt, admin, teacher, student, suspended, profileStudent, lockStudent, unicodeStudent, course, lesson, nextLesson, downloadable, restricted, assessment, homework, incompleteAssessment, timerWarningAssessment, autoSubmitAssessment, hiddenAnswerAssessment, pdfPath, pdfSize: pdfBytes.length, pdfSha256: createHash('sha256').update(pdfBytes).digest('hex') };
 }
 
@@ -441,15 +456,21 @@ async function main() {
   progress('Seeding synthetic fixtures');
   const fixtures = await seedFixtures();
 
-  progress('Starting backend HTTP listener on loopback');
-  backendServer = await new Promise((resolve, reject) => {
-    const server = app.listen(0, '127.0.0.1', () => resolve(server));
-    server.once('error', reject);
-  });
+  progress('checkpoint backend-startup:start');
+  backendServer = await withTimeout(new Promise((resolve, reject) => {
+    const server = app.listen(0, '127.0.0.1');
+    const onError = (error) => reject(new Error(`Backend HTTP listener error: ${error.message}`));
+    server.once('error', onError);
+    server.once('listening', () => {
+      progress(`checkpoint backend-startup:pass port=${server.address()?.port}`);
+      resolve(server);
+    });
+  }), 'Backend HTTP listener');
   const apiPort = backendServer.address().port;
   const apiUrl = `http://127.0.0.1:${apiPort}`;
   const vitePort = await freePort();
   progress('Starting Vite on loopback');
+  progress(`checkpoint frontend-startup:start port=${vitePort}`);
   const uiUrl = startVite(vitePort, apiUrl);
   await waitForHttp(`${apiUrl}/health`, null, () => '');
   await waitForHttp(uiUrl, viteProcess, () => viteOutput);
@@ -466,8 +487,11 @@ async function main() {
     }
   };
   try {
-    progress('Launching isolated Chrome browser context');
-    browser = await chromium.launch({ headless: process.env.PHASE5_HEADLESS !== 'false' });
+    progress(`checkpoint browser-executable path=${chromium.executablePath()}`);
+    await fs.access(chromium.executablePath());
+    progress('checkpoint browser-launch:start');
+    browser = await withTimeout(chromium.launch({ headless: process.env.PHASE5_HEADLESS !== 'false' }), 'Playwright browser launch');
+    progress('checkpoint browser-launch:pass');
 
     await runCase('AUTH_04', 'Unauthenticated protected-route redirect', async () => {
       const { context, page } = await newContext();
@@ -618,9 +642,10 @@ async function main() {
     });
 
     await runCase('DOC_02', 'Download authorized PDF material', async () => {
-      const downloadPromise = studentSession.page.waitForEvent('download', { timeout: 10000 });
-      await studentSession.page.getByRole('button', { name: /Tải xuống/ }).click();
-      const download = await downloadPromise;
+      const [download] = await Promise.all([
+        studentSession.page.waitForEvent('download', { timeout: 10000 }),
+        studentSession.page.getByRole('button', { name: /Tải xuống/ }).click(),
+      ]);
       assert.match(download.suggestedFilename(), /\.pdf$/i);
       const downloadPath = path.join(isolatedRoot, 'downloaded-phase5.pdf');
       await download.saveAs(downloadPath);

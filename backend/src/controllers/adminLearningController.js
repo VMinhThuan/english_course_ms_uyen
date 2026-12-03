@@ -10,14 +10,151 @@ import Attempt from '../models/Attempt.js';
 import StudentPresence from '../models/StudentPresence.js';
 import StudentDailyStudy from '../models/StudentDailyStudy.js';
 import ExerciseSubmission from '../models/ExerciseSubmission.js';
+import Part1Dictation from '../models/Part1Dictation.js';
+import VocabularyDictation from '../models/VocabularyDictation.js';
+import HardWordsDictation from '../models/HardWordsDictation.js';
+import Part2ChallengeQuestion from '../models/Part2ChallengeQuestion.js';
+import GrammarExerciseQuestion, { GRAMMAR_EXERCISE_TYPES } from '../models/GrammarExerciseQuestion.js';
 import { getHoChiMinhDateKey, getHoChiMinhDateKeyOffset, getHoChiMinhWeekDateRange } from '../services/studentTracking.js';
 import { getLegacyStandardExerciseAttempts } from '../services/legacyExerciseHistory.js';
+import {
+  compareStudentGroupIdentities,
+  getStudentGroupIdentity,
+} from '../utils/studentGroupName.js';
 
 const isObjectId = (value) => typeof value === 'string' && /^[\da-f]{24}$/i.test(value);
 const toObjectId = (value) => new mongoose.Types.ObjectId(value);
 const PRESENCE_ACTIVE_WINDOW_MS = 45 * 1000;
 const STUDY_REPORT_DAYS = 30;
 const MAX_ALL_STUDENTS = 1000;
+
+const GRAMMAR_EXERCISE_LABELS = {
+  'tense-classification': 'Phân loại thì và dạng câu',
+  'active-to-passive': 'Chuyển câu chủ động thành câu bị động',
+};
+
+const exerciseTypeLabels = {
+  'part1-dictation': 'Chép chính tả Part 1',
+  'vocabulary-dictation': 'Chép chính tả từ vựng',
+  'hard-words-dictation': 'Hard Words Dictation',
+  'part2-challenge': 'Part 2 Challenge',
+  'grammar-tense-classification': GRAMMAR_EXERCISE_LABELS['tense-classification'],
+  'grammar-active-to-passive': GRAMMAR_EXERCISE_LABELS['active-to-passive'],
+  'standard-assessment': 'Bài tập Standard (dữ liệu cũ)',
+};
+
+const toFiniteNumber = (value) => value === null || value === undefined || value === ''
+  ? null
+  : Number.isFinite(Number(value)) ? Number(value) : null;
+
+const exerciseKey = (row) => `${row.exerciseType || 'unknown'}:${row.sourceId || row.sourceTitle || 'global'}`;
+
+const buildExerciseCatalog = async () => {
+  const [part1, vocabulary, hardWords, part2Count, grammarCounts] = await Promise.all([
+    Part1Dictation.find({ isVisible: true }).select('_id title answers').lean(),
+    VocabularyDictation.find({ isVisible: true }).select('_id title answers testNumber sectionNumber').lean(),
+    HardWordsDictation.find({ isVisible: true }).select('_id title answers testNumber sectionNumber').lean(),
+    Part2ChallengeQuestion.countDocuments({ isVisible: true }),
+    GrammarExerciseQuestion.aggregate([
+      { $match: { isVisible: true } },
+      { $group: { _id: '$exerciseType', questionCount: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const dictationItems = (items, exerciseType) => items
+    .sort((left, right) => (left.testNumber || 0) - (right.testNumber || 0)
+      || (left.sectionNumber || 0) - (right.sectionNumber || 0)
+      || String(left.title || '').localeCompare(String(right.title || ''), 'vi', { numeric: true }))
+    .map((item) => ({
+      id: `${exerciseType}:${item._id}`,
+      exerciseType,
+      exerciseTypeLabel: exerciseTypeLabels[exerciseType],
+      sourceId: String(item._id),
+      title: item.title,
+      questionCount: Array.isArray(item.answers) ? item.answers.length : null,
+      available: true,
+    }));
+
+  const catalog = [
+    ...dictationItems(part1, 'part1-dictation'),
+    ...dictationItems(vocabulary, 'vocabulary-dictation'),
+    ...dictationItems(hardWords, 'hard-words-dictation'),
+  ];
+
+  if (part2Count > 0) {
+    catalog.push({
+      id: 'part2-challenge:global',
+      exerciseType: 'part2-challenge',
+      exerciseTypeLabel: exerciseTypeLabels['part2-challenge'],
+      sourceId: null,
+      title: 'Part 2 Challenge',
+      questionCount: part2Count,
+      available: true,
+    });
+  }
+
+  for (const type of GRAMMAR_EXERCISE_TYPES) {
+    const questionCount = grammarCounts.find((row) => row._id === type)?.questionCount || 0;
+    if (questionCount > 0) {
+      const exerciseType = `grammar-${type}`;
+      catalog.push({
+        id: `${exerciseType}:global`,
+        exerciseType,
+        exerciseTypeLabel: exerciseTypeLabels[exerciseType],
+        sourceId: null,
+        title: GRAMMAR_EXERCISE_LABELS[type],
+        questionCount,
+        available: true,
+      });
+    }
+  }
+
+  return catalog;
+};
+
+const normalizeExerciseHistory = (rows) => {
+  const sorted = [...rows].sort((left, right) => new Date(left.submittedAt || 0) - new Date(right.submittedAt || 0)
+    || String(left._id).localeCompare(String(right._id)));
+  const counts = new Map();
+  return sorted.map((row) => {
+    const key = exerciseKey(row);
+    const attemptNumber = (counts.get(key) || 0) + 1;
+    counts.set(key, attemptNumber);
+    return {
+      ...row,
+      _id: String(row._id),
+      exerciseTypeLabel: row.exerciseTypeLabel || exerciseTypeLabels[row.exerciseType] || 'Bài tập',
+      attemptNumber,
+      detailsAvailable: row.detailsAvailable !== false && Array.isArray(row.questions) && row.questions.length > 0,
+    };
+  }).sort((left, right) => new Date(right.submittedAt || 0) - new Date(left.submittedAt || 0)
+    || String(right._id).localeCompare(String(left._id)));
+};
+
+const buildExerciseHistorySummary = (history, catalog) => {
+  const completedKeys = new Set(history.map(exerciseKey));
+  const totalQuestions = history.reduce((sum, row) => sum + (toFiniteNumber(row.total) ?? (Array.isArray(row.questions) ? row.questions.length : 0)), 0);
+  const correctCount = history.reduce((sum, row) => sum + (toFiniteNumber(row.correctCount) || 0), 0);
+  const answeredCount = history.reduce((sum, row) => {
+    const total = toFiniteNumber(row.total) ?? (Array.isArray(row.questions) ? row.questions.length : 0);
+    const unanswered = toFiniteNumber(row.unansweredCount) || 0;
+    return sum + Math.max(0, total - unanswered);
+  }, 0);
+  const latestWithDuration = history.find((row) => toFiniteNumber(row.duration) !== null);
+  const latestSubmission = history[0] || null;
+
+  return {
+    totalSubmissionCount: history.length,
+    completedExerciseCount: completedKeys.size,
+    allowedExerciseCount: catalog.filter((item) => item.available !== false).length,
+    totalQuestionCount: totalQuestions,
+    answeredQuestionCount: answeredCount,
+    correctQuestionCount: correctCount,
+    accuracy: answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : null,
+    latestDuration: latestWithDuration?.duration ?? null,
+    latestSubmittedAt: latestSubmission?.submittedAt || null,
+  };
+};
 
 const getTimeDataQuality = (recordedSeconds, legacySeconds) => {
   const recorded = Number(recordedSeconds) || 0;
@@ -87,6 +224,67 @@ const getLearningReportRange = (query, now = new Date()) => {
   return { period, todayKey, startDateKey, endDateKey: todayKey };
 };
 
+const getGroupIdentityFromRow = (student) => getStudentGroupIdentity(student?.groupName);
+
+const applyCanonicalGroupToStudent = (student) => {
+  const identity = getGroupIdentityFromRow(student);
+  return {
+    ...student,
+    groupKey: identity.groupKey,
+    groupName: identity.canonicalName,
+    groupNormalizationStatus: identity.normalizationStatus,
+  };
+};
+
+const buildGroupSummaries = (students) => {
+  const groups = new Map();
+  for (const student of students) {
+    const identity = getGroupIdentityFromRow(student);
+    if (!groups.has(identity.groupKey)) {
+      groups.set(identity.groupKey, {
+        ...identity,
+        // Keep the UI-facing field explicit. `canonicalName` is used by the
+        // normalization helpers, while the monitoring table consumes
+        // `groupName` just like the student rows do.
+        groupName: identity.canonicalName,
+        totalStudents: 0,
+        activeStudents: 0,
+        inactiveStudents: 0,
+        onlineStudents: 0,
+        studiedTodayStudents: 0,
+        notStudiedTodayStudents: 0,
+        totalStudySeconds: 0,
+        averageStudySeconds: 0,
+      });
+    }
+    const group = groups.get(identity.groupKey);
+    group.totalStudents += 1;
+    if (student.status === 'active') group.activeStudents += 1;
+    else group.inactiveStudents += 1;
+    if (student.activityStatus === 'ACTIVE') group.onlineStudents += 1;
+    if ((Number(student.studyTodaySeconds) || 0) > 0) group.studiedTodayStudents += 1;
+    group.totalStudySeconds += Number(student.periodStudySeconds) || 0;
+  }
+
+  return [...groups.values()]
+    .map((group) => ({
+      ...group,
+      notStudiedTodayStudents: group.totalStudents - group.studiedTodayStudents,
+      averageStudySeconds: group.totalStudents ? Math.round(group.totalStudySeconds / group.totalStudents) : 0,
+    }))
+    .sort(compareStudentGroupIdentities);
+};
+
+const resolveStudentIdsForGroupKey = async (groupKey) => {
+  if (!groupKey) return null;
+  const users = await User.find({ role: 'student', status: { $ne: 'rejected' } })
+    .select('_id groupName')
+    .lean();
+  return users
+    .filter((student) => getGroupIdentityFromRow(student).groupKey === groupKey)
+    .map((student) => student._id);
+};
+
 /**
  * @desc    Get overall learning monitoring dashboard metrics
  * @route   GET /api/v1/admin/learning/overview
@@ -95,8 +293,10 @@ const getLearningReportRange = (query, now = new Date()) => {
 export const getLearningOverview = async (req, res, next) => {
   try {
     const studentFilter = { role: 'student', status: { $ne: 'rejected' } };
-    const [totalStudents, totalCourses] = await Promise.all([
+    const [totalStudents, totalStudentAccounts, excludedRejectedStudents, totalCourses] = await Promise.all([
       User.countDocuments(studentFilter),
+      User.countDocuments({ role: 'student' }),
+      User.countDocuments({ role: 'student', status: 'rejected' }),
       Course.countDocuments({ isPublished: true }),
     ]);
 
@@ -104,8 +304,21 @@ export const getLearningOverview = async (req, res, next) => {
     const todayKey = getHoChiMinhDateKey(now);
     const { weekStartDateKey, weekEndDateKey } = getHoChiMinhWeekDateRange(now);
     const firstStudyDateKey = getHoChiMinhDateKeyOffset(STUDY_REPORT_DAYS - 1, now);
-    const [currentlyActiveStudents, dailyStudySummary, weeklyLeaderboard] = await Promise.all([
-      StudentPresence.countDocuments({ lastActiveAt: { $gte: new Date(now.getTime() - PRESENCE_ACTIVE_WINDOW_MS) } }),
+    const [currentlyActiveAgg, dailyStudySummary, weeklyLeaderboard] = await Promise.all([
+      StudentPresence.aggregate([
+        { $match: { lastActiveAt: { $gte: new Date(now.getTime() - PRESENCE_ACTIVE_WINDOW_MS) } } },
+        {
+          $lookup: {
+            from: User.collection.name,
+            localField: '_id',
+            foreignField: '_id',
+            as: 'student',
+          },
+        },
+        { $unwind: '$student' },
+        { $match: { 'student.role': 'student', 'student.status': { $ne: 'rejected' } } },
+        { $count: 'total' },
+      ]),
       StudentDailyStudy.aggregate([
         { $match: { dateKey: { $gte: firstStudyDateKey, $lte: todayKey }, activeSeconds: { $gt: 0 } } },
         {
@@ -150,16 +363,23 @@ export const getLearningOverview = async (req, res, next) => {
       ]),
     ]);
 
-    // Active learners: students who have at least one in_progress or completed lesson, or active session
+    const currentlyActiveStudents = currentlyActiveAgg[0]?.total || 0;
+
+    // Active learners: scoped students who have at least one in_progress or completed lesson, or active session.
+    const scopedStudentIds = await User.distinct('_id', studentFilter);
     const [progressStudentIds, sessionStudentIds] = await Promise.all([
       LearningProgress.distinct('student', {
+        student: { $in: scopedStudentIds },
         $or: [
           { status: { $in: ['in_progress', 'completed'] } },
           { totalActiveSeconds: { $gt: 0 } },
           { visitCount: { $gt: 0 } },
         ],
       }),
-      LearningSession.distinct('student', { accumulatedActiveSeconds: { $gt: 0 } }),
+      LearningSession.distinct('student', {
+        student: { $in: scopedStudentIds },
+        accumulatedActiveSeconds: { $gt: 0 },
+      }),
     ]);
 
     const activeLearnerSet = new Set([
@@ -172,12 +392,15 @@ export const getLearningOverview = async (req, res, next) => {
     // Sum of all active learning time from LearningSession & LearningProgress
     const [sessionTimeAgg, progressTimeAgg, dailyStudyTimeAgg] = await Promise.all([
       LearningSession.aggregate([
+        { $match: { student: { $in: scopedStudentIds } } },
         { $group: { _id: null, totalSeconds: { $sum: '$accumulatedActiveSeconds' } } },
       ]),
       LearningProgress.aggregate([
+        { $match: { student: { $in: scopedStudentIds } } },
         { $group: { _id: null, totalSeconds: { $sum: '$totalActiveSeconds' } } },
       ]),
       StudentDailyStudy.aggregate([
+        { $match: { student: { $in: scopedStudentIds } } },
         { $group: { _id: null, totalSeconds: { $sum: '$activeSeconds' } } },
       ]),
     ]);
@@ -230,6 +453,8 @@ export const getLearningOverview = async (req, res, next) => {
       status: 'success',
       data: {
         totalStudents,
+        totalStudentAccounts,
+        excludedRejectedStudents,
         activeLearners,
         currentlyActiveStudents,
         currentlyInactiveStudents: Math.max(0, totalStudents - currentlyActiveStudents),
@@ -266,6 +491,7 @@ export const getLearningStudents = async (req, res, next) => {
       ? 'all'
       : parseInteger(requestedLimit, 25, { min: 1, max: 100 });
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const requestedGroupKey = typeof req.query.groupKey === 'string' ? req.query.groupKey.trim() : '';
     const courseId = isObjectId(String(req.query.courseId)) ? toObjectId(String(req.query.courseId)) : null;
     const statusFilter = String(req.query.status || 'all').toLowerCase();
     const activityStatus = String(req.query.activityStatus || (
@@ -292,6 +518,17 @@ export const getLearningStudents = async (req, res, next) => {
         { username: { $regex: escaped, $options: 'i' } },
         { groupName: { $regex: escaped, $options: 'i' } },
       ];
+
+      const searchGroupIdentity = getStudentGroupIdentity(search);
+      if (searchGroupIdentity.normalizationStatus === 'CANONICAL') {
+        const matchingGroupIds = await resolveStudentIdsForGroupKey(searchGroupIdentity.groupKey);
+        userFilter.$or.push({ _id: { $in: matchingGroupIds } });
+      }
+    }
+
+    if (requestedGroupKey) {
+      const matchingGroupIds = await resolveStudentIdsForGroupKey(requestedGroupKey);
+      userFilter._id = { $in: matchingGroupIds };
     }
 
     if (courseId) {
@@ -299,12 +536,16 @@ export const getLearningStudents = async (req, res, next) => {
         Enrollment.distinct('student', { course: courseId }),
         Course.findOne({ _id: courseId, isPublished: true }).select('students').lean(),
       ]);
-      userFilter._id = {
-        $in: [...new Set([
+      const courseStudentIds = [...new Set([
           ...enrolledStudentIds.map(String),
           ...((legacyCourse?.students || []).map(String)),
-        ])].map(toObjectId),
-      };
+        ])].map(toObjectId);
+      if (userFilter._id?.$in) {
+        const courseIds = new Set(courseStudentIds.map(String));
+        userFilter._id = { $in: userFilter._id.$in.filter((id) => courseIds.has(String(id))) };
+      } else {
+        userFilter._id = { $in: courseStudentIds };
+      }
     }
 
     const todayKey = getHoChiMinhDateKey(now);
@@ -570,68 +811,74 @@ export const getLearningStudents = async (req, res, next) => {
       progress_desc: { progressPercentage: -1, fullName: 1, _id: 1 },
     }[sort] || { periodStudySeconds: -1, fullName: 1, _id: 1 };
     const skip = limit === 'all' ? 0 : (page - 1) * limit;
+    const learningStudentProjection = {
+      _id: 1,
+      fullName: 1,
+      email: 1,
+      username: 1,
+      phoneNumber: 1,
+      status: 1,
+      groupName: 1,
+      avatar: 1,
+      createdAt: 1,
+      enrolledCourses: 1,
+      lastActivityAt: 1,
+      presenceLastActiveAt: 1,
+      activityStatus: 1,
+      studyTodaySeconds: 1,
+      periodStudySeconds: 1,
+      averageDailyStudySeconds: 1,
+      periodStudyDays: 1,
+      recordedLearningSeconds: 1,
+      legacyEstimatedLearningSeconds: 1,
+      trackingCoverageFrom: '$dailyStudy.coverageFrom',
+      totalLearningSeconds: 1,
+      completedLessons: 1,
+      totalLessons: 1,
+      progressPercentage: 1,
+      learningStatus: 1,
+    };
     const rowsPipeline = [{ $sort: sortSpec }];
     if (limit === 'all') rowsPipeline.push({ $limit: MAX_ALL_STUDENTS });
     else rowsPipeline.push({ $skip: skip }, { $limit: limit });
-    rowsPipeline.push({
-      $project: {
-        _id: 1,
-        fullName: 1,
-        email: 1,
-        username: 1,
-        phoneNumber: 1,
-        groupName: 1,
-        avatar: 1,
-        createdAt: 1,
-        enrolledCourses: 1,
-        lastActivityAt: 1,
-        presenceLastActiveAt: 1,
-        activityStatus: 1,
-        studyTodaySeconds: 1,
-        periodStudySeconds: 1,
-        averageDailyStudySeconds: 1,
-        periodStudyDays: 1,
-        recordedLearningSeconds: 1,
-        legacyEstimatedLearningSeconds: 1,
-        trackingCoverageFrom: '$dailyStudy.coverageFrom',
-        totalLearningSeconds: 1,
-        completedLessons: 1,
-        totalLessons: 1,
-        progressPercentage: 1,
-        learningStatus: 1,
-      },
-    });
+    rowsPipeline.push({ $project: learningStudentProjection });
 
-    const [aggregationResult] = await User.aggregate([
-      ...pipeline,
-      {
-        $facet: {
-          metadata: [{ $count: 'total' }],
-          rows: rowsPipeline,
+    const [[aggregationResult], allMatchingStudents] = await Promise.all([
+      User.aggregate([
+        ...pipeline,
+        {
+          $facet: {
+            metadata: [{ $count: 'total' }],
+            rows: rowsPipeline,
+          },
         },
-      },
+      ]),
+      User.aggregate([...pipeline, { $project: learningStudentProjection }]),
     ]);
     const total = aggregationResult?.metadata?.[0]?.total || 0;
     const paginatedRows = aggregationResult?.rows || [];
+    const groups = buildGroupSummaries(allMatchingStudents || []);
+    const mappedStudents = paginatedRows.map((student, index) => ({
+      ...applyCanonicalGroupToStudent(student),
+      rank: skip + index + 1,
+      studentCode: student.username || String(student._id),
+      lastActiveTime: student.lastActivityAt || null,
+      recordedLearningSeconds: student.recordedLearningSeconds || 0,
+      legacyEstimatedLearningSeconds: student.legacyEstimatedLearningSeconds || 0,
+      timeDataQuality: getTimeDataQuality(student.recordedLearningSeconds, student.legacyEstimatedLearningSeconds),
+      trackingCoverageFrom: student.trackingCoverageFrom || null,
+      period: reportRange.period,
+      periodStartDateKey: reportRange.startDateKey,
+      periodEndDateKey: reportRange.endDateKey || todayKey,
+      studyDaysInPeriod: student.periodStudyDays || 0,
+      averageDailyStudySeconds: student.averageDailyStudySeconds || 0,
+    }));
 
     return res.json({
       status: 'success',
       data: {
-        students: paginatedRows.map((student, index) => ({
-          ...student,
-          rank: skip + index + 1,
-          studentCode: student.username || String(student._id),
-          lastActiveTime: student.lastActivityAt || null,
-          recordedLearningSeconds: student.recordedLearningSeconds || 0,
-          legacyEstimatedLearningSeconds: student.legacyEstimatedLearningSeconds || 0,
-          timeDataQuality: getTimeDataQuality(student.recordedLearningSeconds, student.legacyEstimatedLearningSeconds),
-          trackingCoverageFrom: student.trackingCoverageFrom || null,
-          period: reportRange.period,
-          periodStartDateKey: reportRange.startDateKey,
-          periodEndDateKey: reportRange.endDateKey || todayKey,
-          studyDaysInPeriod: student.periodStudyDays || 0,
-          averageDailyStudySeconds: student.averageDailyStudySeconds || 0,
-        })),
+        students: mappedStudents,
+        groups,
         pagination: {
           page,
           limit,
@@ -683,6 +930,7 @@ export const getLearningStudentDetail = async (req, res, next) => {
         message: 'Không tìm thấy thông tin học viên.',
       });
     }
+    const studentGroup = getStudentGroupIdentity(student.groupName);
 
     // Enrolled courses
     const [enrollments, legacyCourses] = await Promise.all([
@@ -816,7 +1064,9 @@ export const getLearningStudentDetail = async (req, res, next) => {
           email: student.email,
           username: student.username || '',
           phoneNumber: student.phoneNumber || '',
-          groupName: student.groupName || '',
+          groupName: studentGroup.canonicalName,
+          groupKey: studentGroup.groupKey,
+          groupNormalizationStatus: studentGroup.normalizationStatus,
           avatar: student.avatar || '',
           status: student.status,
           createdAt: student.createdAt,
@@ -1159,12 +1409,71 @@ export const getLearningStudentExerciseSubmissions = async (req, res, next) => {
       return res.status(404).json({ status: 'error', code: 'STUDENT_NOT_FOUND', message: 'Không tìm thấy thông tin học viên.' });
     }
 
-    const [submissions, legacyAttempts] = await Promise.all([
+    const [submissions, legacyAttempts, catalog] = await Promise.all([
       ExerciseSubmission.find({ student: studentId })
         .sort({ submittedAt: -1, _id: -1 })
         .lean(),
       getLegacyStandardExerciseAttempts(studentId),
+      buildExerciseCatalog(),
     ]);
+
+    const history = normalizeExerciseHistory([
+      ...submissions.map((submission) => ({
+        ...submission,
+        historySource: 'exercise-submission',
+        exerciseTypeLabel: exerciseTypeLabels[submission.exerciseType],
+      })),
+      ...legacyAttempts.map((attempt) => ({
+        ...attempt,
+        historySource: 'legacy-attempt',
+        exerciseTypeLabel: exerciseTypeLabels[attempt.exerciseType],
+        detailsAvailable: false,
+      })),
+    ]);
+
+    const catalogByKey = new Map(catalog.map((item) => [exerciseKey(item), item]));
+    for (const row of history) {
+      const key = exerciseKey(row);
+      if (!catalogByKey.has(key)) {
+        catalog.push({
+          id: `${row.exerciseType}:${row.sourceId || row.sourceTitle || 'global'}`,
+          exerciseType: row.exerciseType,
+          exerciseTypeLabel: row.exerciseTypeLabel,
+          sourceId: row.sourceId ? String(row.sourceId) : null,
+          title: row.sourceTitle || row.exerciseTypeLabel || 'Bài tập đã lưu',
+          questionCount: null,
+          available: false,
+        });
+        catalogByKey.set(key, catalog[catalog.length - 1]);
+      }
+    }
+
+    const historyByKey = new Map();
+    history.forEach((row) => {
+      const key = exerciseKey(row);
+      if (!historyByKey.has(key)) historyByKey.set(key, []);
+      historyByKey.get(key).push(row);
+    });
+
+    const progress = catalog.map((item) => {
+      const rows = historyByKey.get(exerciseKey(item)) || [];
+      const latest = rows[0] || null;
+      const answered = latest
+        ? Math.max(0, (toFiniteNumber(latest.total) ?? (Array.isArray(latest.questions) ? latest.questions.length : 0)) - (toFiniteNumber(latest.unansweredCount) || 0))
+        : 0;
+      const correct = latest ? (toFiniteNumber(latest.correctCount) || 0) : 0;
+      return {
+        ...item,
+        status: latest ? 'completed' : 'not_started',
+        submissionCount: rows.length,
+        latestSubmittedAt: latest?.submittedAt || null,
+        latestDuration: latest?.duration ?? null,
+        latestCorrectCount: latest ? correct : null,
+        latestTotalCount: latest ? (toFiniteNumber(latest.total) ?? (Array.isArray(latest.questions) ? latest.questions.length : null)) : null,
+        latestAccuracy: latest && answered > 0 ? Math.round((correct / answered) * 100) : null,
+        latestSubmissionId: latest?._id || null,
+      };
+    });
 
     return res.json({
       status: 'success',
@@ -1173,6 +1482,10 @@ export const getLearningStudentExerciseSubmissions = async (req, res, next) => {
         total: submissions.length,
         legacyAttempts,
         legacyAttemptTotal: legacyAttempts.length,
+        history,
+        catalog,
+        progress,
+        summary: buildExerciseHistorySummary(history, catalog),
       },
     });
   } catch (error) {
