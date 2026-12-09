@@ -354,6 +354,12 @@ export default function AdminStudentMonitoringPage() {
       <div className="student-user-copy"><strong>{student.fullName || 'Chưa đặt tên'}</strong><span>{student.email}</span><small>{student.studentCode}</small></div>
     </div>
   );
+  const renderStudentGroup = (student) => (
+    <div className="monitoring-student-group">
+      <span className="monitoring-student-group__dot" aria-hidden="true" />
+      <span>{student.groupName || 'Chưa phân nhóm'}</span>
+    </div>
+  );
   const renderInsightRow = (student, index, suffix) => (
     <li className="monitoring-insight-row" key={`${suffix}-${student._id}`}>
       <span className="monitoring-insight-rank">{index + 1}</span>
@@ -416,12 +422,21 @@ export default function AdminStudentMonitoringPage() {
             <h2>Bảng chi tiết hoạt động học viên</h2>
             <p>Giúp admin kiểm tra trạng thái, thời gian học và lần hoạt động gần nhất theo bộ lọc phía trên.</p>
           </div>
-          <span className="monitoring-table-count">{pagination.total.toLocaleString('vi-VN')} học viên</span>
+          <div className="monitoring-table-tools">
+            <label className="monitoring-table-group-filter">
+              <span>Lọc theo nhóm</span>
+              <select value={activeGroupKey} onChange={(event) => filterByGroup(event.target.value)} aria-label="Lọc học viên theo nhóm">
+                <option value="">Tất cả nhóm</option>
+                {groupSummaries.map((group) => <option key={group.groupKey} value={group.groupKey}>{group.groupName} · {group.totalStudents} HV</option>)}
+              </select>
+            </label>
+            <span className="monitoring-table-count">{pagination.total.toLocaleString('vi-VN')} học viên</span>
+          </div>
         </div>
         {loading ? <div className="monitoring-table-skeleton" aria-label="Đang tải dữ liệu">{Array.from({ length: 6 }, (_, index) => <i key={index} />)}</div> : students.length === 0 ? <div className="admin-empty monitoring-empty-state"><strong>Không tìm thấy học viên</strong><span>Thử đổi bộ lọc hoặc từ khóa tìm kiếm.</span></div> : (
           <>
-            {isCompactLayout ? <div className="monitoring-mobile-list monitoring-mobile-list--rendered">{students.map((student) => <article className="monitoring-mobile-card" key={student._id}><header><span className="monitoring-mobile-rank">#{student.rank}</span>{renderStudentIdentity(student)}{renderStatus(student)}</header><div className="monitoring-mobile-metrics"><div><span>Hôm nay</span><strong>{formatDuration(student.studyTodaySeconds)}</strong></div><div><span>{periodTitle}</span><strong>{formatDuration(student.periodStudySeconds)}</strong></div><div><span>TB / ngày</span><strong>{formatDuration(student.averageDailyStudySeconds)}</strong></div><div><span>Đã ghi nhận</span>{renderRecordedStudy(student)}</div></div><footer><span>{formatRelativeLastActive(student.lastActivityAt || student.presenceLastActiveAt)}</span><Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">Xem chi tiết</Link></footer></article>)}</div> : <div className="monitoring-table-scroll"><table className="monitoring-table monitoring-unified-table"><thead><tr><th className="monitoring-rank-heading">#</th><th>Học viên</th><th>Trạng thái</th><th>Hôm nay</th><th>{periodTitle}</th><th>TB / ngày học</th><th>Đã ghi nhận</th><th>Lần hoạt động gần nhất</th><th className="monitoring-action-heading">Thao tác</th></tr></thead><tbody>
-              {students.map((student) => <tr key={student._id}><td className="monitoring-rank-cell">{student.rank}</td><td>{renderStudentIdentity(student)}</td><td><div className="activity-status-cell">{renderStatus(student)}<small>{student.activityStatus === 'ACTIVE' ? 'Online hiện tại' : 'Đã rời phiên học'}</small></div></td><td><strong className="monitoring-duration-value">{formatDuration(student.studyTodaySeconds)}</strong></td><td>{renderPeriodStudy(student)}</td><td><strong className="monitoring-duration-value">{formatDuration(student.averageDailyStudySeconds)}</strong><small className="monitoring-metric-note">{student.studyDaysInPeriod || 0} ngày có học</small></td><td>{renderRecordedStudy(student)}</td><td><div className="last-active-cell"><strong>{formatRelativeLastActive(student.lastActivityAt || student.presenceLastActiveAt)}</strong><time>{formatDateTime(student.lastActivityAt || student.presenceLastActiveAt)}</time></div></td><td className="monitoring-action-cell"><Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">Xem chi tiết</Link></td></tr>)}
+            {isCompactLayout ? <div className="monitoring-mobile-list monitoring-mobile-list--rendered">{students.map((student) => <article className="monitoring-mobile-card" key={student._id}><header><span className="monitoring-mobile-rank">#{student.rank}</span>{renderStudentIdentity(student)}{renderStatus(student)}</header><div className="monitoring-mobile-group-row"><span>Nhóm</span>{renderStudentGroup(student)}</div><div className="monitoring-mobile-metrics"><div><span>Hôm nay</span><strong>{formatDuration(student.studyTodaySeconds)}</strong></div><div><span>{periodTitle}</span><strong>{formatDuration(student.periodStudySeconds)}</strong></div><div><span>TB / ngày</span><strong>{formatDuration(student.averageDailyStudySeconds)}</strong></div><div><span>Đã ghi nhận</span>{renderRecordedStudy(student)}</div></div><footer><span>{formatRelativeLastActive(student.lastActivityAt || student.presenceLastActiveAt)}</span><Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">Xem chi tiết</Link></footer></article>)}</div> : <div className="monitoring-table-scroll"><table className="monitoring-table monitoring-unified-table"><thead><tr><th className="monitoring-rank-heading">#</th><th>Học viên</th><th>Nhóm</th><th>Trạng thái</th><th>Hôm nay</th><th>{periodTitle}</th><th>TB / ngày học</th><th>Đã ghi nhận</th><th>Lần hoạt động gần nhất</th><th className="monitoring-action-heading">Thao tác</th></tr></thead><tbody>
+              {students.map((student) => <tr key={student._id}><td className="monitoring-rank-cell">{student.rank}</td><td>{renderStudentIdentity(student)}</td><td className="monitoring-group-cell">{renderStudentGroup(student)}</td><td><div className="activity-status-cell">{renderStatus(student)}<small>{student.activityStatus === 'ACTIVE' ? 'Online hiện tại' : 'Đã rời phiên học'}</small></div></td><td><strong className="monitoring-duration-value">{formatDuration(student.studyTodaySeconds)}</strong></td><td>{renderPeriodStudy(student)}</td><td><strong className="monitoring-duration-value">{formatDuration(student.averageDailyStudySeconds)}</strong><small className="monitoring-metric-note">{student.studyDaysInPeriod || 0} ngày có học</small></td><td>{renderRecordedStudy(student)}</td><td><div className="last-active-cell"><strong>{formatRelativeLastActive(student.lastActivityAt || student.presenceLastActiveAt)}</strong><time>{formatDateTime(student.lastActivityAt || student.presenceLastActiveAt)}</time></div></td><td className="monitoring-action-cell"><Link to={`/admin/learning-progress/students/${student._id}`} className="admin-primary-button small">Xem chi tiết</Link></td></tr>)}
             </tbody></table></div>}
           </>
         )}
