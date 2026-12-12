@@ -45,6 +45,7 @@
 
 .student-container { display: flex; flex: 1; min-width: 0; position: relative; }
 .student-layout--active-test .student-sidebar { display: none !important; }
+.student-layout--active-test .student-main-content { max-width: none; padding: 0; }
 .student-sidebar { position: sticky; top: var(--header-height); align-self: flex-start; width: 264px; height: calc(100dvh - var(--header-height)); overflow-y: auto; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 20px 14px; border-right: 1px solid var(--brand-border); background: #FFFEFC; transition: transform .3s ease; }
 .sidebar-link { display: flex; min-height: 46px; align-items: center; gap: 12px; padding: 11px 14px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--brand-brown-sec); font-size: 13px; font-weight: 750; text-decoration: none; transition: background .2s ease, color .2s ease, border-color .2s ease; }
 .sidebar-link:hover { background: #FFFCF7; border-color: var(--brand-border-light); color: var(--brand-coffee); }

@@ -183,6 +183,70 @@
 .toeic-exam-screen__header-status--error { background: var(--brand-danger); }
 .toeic-mobile-drawer { overscroll-behavior: contain; }
 
+/* Reading room: the passage and answer surface are the primary workspace.
+   The question navigator is kept inside the answer column for Parts 6/7. */
+.toeic-exam-screen .toeic-exam-container--reading {
+  max-width: 1920px;
+  padding: 12px 18px 28px;
+}
+.toeic-exam-container--reading .toeic-exam-main { width: 100%; }
+.toeic-exam-container--reading .toeic-navigator-aside { display: none; }
+.toeic-exam-container--reading .toeic-exam-room { border-radius: 14px; }
+.toeic-exam-container--reading .toeic-exam-room__stage {
+  grid-template-columns: minmax(0, 1.42fr) minmax(360px, 1fr);
+  height: calc(100dvh - var(--header-height) - 142px);
+  min-height: 560px;
+}
+.toeic-exam-container--reading .toeic-exam-room__stimulus,
+.toeic-exam-container--reading .toeic-exam-room__answer {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.toeic-exam-container--reading .toeic-exam-room__stimulus { padding: 18px 22px 28px; }
+.toeic-exam-container--reading .toeic-exam-room__answer { padding: 14px 18px 20px; }
+.toeic-exam-container--reading .toeic-exam-room__document { max-width: 980px; margin: 0 auto; }
+.toeic-exam-container--reading .toeic-exam-room__passage {
+  padding: 18px 20px 24px;
+  border-color: var(--brand-border-light);
+  border-radius: 10px;
+}
+.toeic-exam-container--reading .toeic-passage-image { margin-inline: -4px; }
+.toeic-exam-container--reading .toeic-passage-image .toeic-stimulus-image {
+  width: 100%;
+  height: auto;
+  max-height: none;
+  object-fit: contain;
+}
+.toeic-inline-navigator {
+  flex: none;
+  margin-bottom: 14px;
+  border: 1px solid var(--brand-border);
+  border-radius: 10px;
+  background: var(--brand-bg-sub);
+}
+.toeic-inline-navigator > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  color: var(--brand-text);
+  font-size: .82rem;
+  font-weight: 800;
+  cursor: pointer;
+  list-style: none;
+}
+.toeic-inline-navigator > summary::-webkit-details-marker { display: none; }
+.toeic-inline-navigator > summary::before { content: '▾'; color: var(--brand-coffee); }
+.toeic-inline-navigator:not([open]) > summary::before { content: '▸'; }
+.toeic-inline-navigator > summary strong { color: var(--brand-muted); font-size: .72rem; }
+.toeic-inline-navigator__body { padding: 0 12px 12px; }
+.toeic-inline-navigator__body > * { max-height: 170px; overflow-y: auto; }
+.toeic-inline-navigator__body > div:first-child { margin-bottom: 8px; }
+.toeic-inline-navigator .toeic-exam-screen__question-tile { min-height: 32px; padding-block: 3px; }
+
 @media (max-width: 1100px) {
   .toeic-exam-screen__sticky-shell { top: var(--header-height); }
   .toeic-exam-screen__header { padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right)); }
@@ -266,6 +330,11 @@
   .toeic-preview-screen { padding: 22px 16px 38px; }
   .toeic-exam-room__stage { grid-template-columns: 1fr; min-height: 0; }
   .toeic-exam-room__stimulus { border-right: 0; border-bottom: 1px solid var(--brand-border); }
+  .toeic-exam-screen .toeic-exam-container--reading { padding: 8px 10px 22px; }
+  .toeic-exam-container--reading .toeic-exam-room__stage { grid-template-columns: 1fr; height: auto; min-height: 0; }
+  .toeic-exam-container--reading .toeic-exam-room__stimulus,
+  .toeic-exam-container--reading .toeic-exam-room__answer { overflow: visible; }
+  .toeic-exam-container--reading .toeic-inline-navigator { display: none; }
 }
 
 @media (max-width: 680px) {

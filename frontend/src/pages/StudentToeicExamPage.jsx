@@ -533,7 +533,7 @@ export default function StudentToeicExamPage() {
       )}
 
       {/* Main Exam Room Container */}
-      <div className="toeic-exam-container">
+      <div className={`toeic-exam-container${[6, 7].includes(activePart?.partNumber) ? ' toeic-exam-container--reading' : ''}`}>
         {/* Left/Main Exam Content */}
         <main className="toeic-exam-main">
           {activePart && activeQuestion ? (
@@ -555,6 +555,15 @@ export default function StudentToeicExamPage() {
                 </section>
 
                 <section className="toeic-exam-room__answer">
+                  {[6, 7].includes(activePart.partNumber) && (
+                    <details className="toeic-inline-navigator" open>
+                      <summary>
+                        <span>Điều hướng câu hỏi</span>
+                        <strong>{answeredCount}/{totalQuestions} đã làm</strong>
+                      </summary>
+                      <div className="toeic-inline-navigator__body">{renderNavigatorContent()}</div>
+                    </details>
+                  )}
                   {renderQuestionCard(activeQuestion)}
                   <footer className="toeic-exam-room__question-nav">
                     <button type="button" onClick={() => moveQuestion(-1)} disabled={activeQuestionIndex <= 0}>← Câu trước</button>

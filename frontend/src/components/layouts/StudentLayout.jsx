@@ -15,7 +15,8 @@ export default function StudentLayout() {
   useStudentActivityTracker(user, location.pathname);
   const locationPathRef = useRef(location.pathname);
   locationPathRef.current = location.pathname;
-  const isActiveAssessmentRoute = location.pathname.startsWith('/student/tests/');
+  const isActiveAssessmentRoute = location.pathname.startsWith('/student/tests/')
+    || location.pathname.startsWith('/student/toeic/attempt/');
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [activeAttemptPrompt, setActiveAttemptPrompt] = useState(null);
   const hamburgerRef = useRef(null);
@@ -262,18 +263,6 @@ export default function StudentLayout() {
               <path d="M12 8v4l3 3"></path>
             </svg>
             <span>Luyện Thi TOEIC</span>
-          </NavLink>
-
-          <NavLink
-            to="/student/history"
-            className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
-            onClick={closeMobileMenu}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
-            </svg>
-            <span>Lịch Sử Làm Bài</span>
           </NavLink>
 
           <NavLink
