@@ -555,8 +555,14 @@ export default function StudentToeicExamPage() {
                 </section>
 
                 <section className="toeic-exam-room__answer">
+                  {renderQuestionCard(activeQuestion)}
+                  <footer className="toeic-exam-room__question-nav">
+                    <button type="button" onClick={() => moveQuestion(-1)} disabled={activeQuestionIndex <= 0}>← Câu trước</button>
+                    {questionPositionInGroup > 0 && <span>Câu {questionPositionInGroup} / {(activeGroup?.questions || []).length} trong nhóm</span>}
+                    <button type="button" onClick={() => moveQuestion(1)} disabled={activeQuestionIndex >= totalQuestions - 1}>Câu tiếp →</button>
+                  </footer>
                   {[6, 7].includes(activePart.partNumber) && (
-                    <details className="toeic-inline-navigator" open>
+                    <details className="toeic-inline-navigator">
                       <summary>
                         <span>Điều hướng câu hỏi</span>
                         <strong>{answeredCount}/{totalQuestions} đã làm</strong>
@@ -564,12 +570,6 @@ export default function StudentToeicExamPage() {
                       <div className="toeic-inline-navigator__body">{renderNavigatorContent()}</div>
                     </details>
                   )}
-                  {renderQuestionCard(activeQuestion)}
-                  <footer className="toeic-exam-room__question-nav">
-                    <button type="button" onClick={() => moveQuestion(-1)} disabled={activeQuestionIndex <= 0}>← Câu trước</button>
-                    {questionPositionInGroup > 0 && <span>Câu {questionPositionInGroup} / {(activeGroup?.questions || []).length} trong nhóm</span>}
-                    <button type="button" onClick={() => moveQuestion(1)} disabled={activeQuestionIndex >= totalQuestions - 1}>Câu tiếp →</button>
-                  </footer>
                 </section>
               </div>
             </section>
@@ -1022,8 +1022,8 @@ export default function StudentToeicExamPage() {
         </div>
 
         {/* Grid Numbers 1..N grouped by Part */}
-        <div style={{ maxHeight: '450px', overflowY: 'auto', paddingRight: '0.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {parts.map((p) => {
+        <div className="toeic-navigator-question-grid" style={{ maxHeight: '450px', overflowY: 'auto', paddingRight: '0.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          {[...parts].sort((left, right) => (left.partNumber === activePartNumber ? 0 : 1) - (right.partNumber === activePartNumber ? 0 : 1)).map((p) => {
             const partQuestions = allQuestions.filter((q) => q.partNumber === p.partNumber);
             if (partQuestions.length === 0) return null;
 
