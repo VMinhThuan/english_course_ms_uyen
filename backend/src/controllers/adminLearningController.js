@@ -756,6 +756,18 @@ export const getLearningStudents = async (req, res, next) => {
           },
         },
       },
+      // The canonical daily ledger only contains study recorded since its
+      // rollout. For an all-time report, retain legacy-only learners by using
+      // the larger ledger estimate; never add the ledgers because they may
+      // describe the same study sessions.
+      {
+        $set: {
+          allTimeStudySeconds: { $max: ['$recordedLearningSeconds', '$legacyEstimatedLearningSeconds'] },
+          periodStudySeconds: reportRange.period === 'all'
+            ? { $max: ['$recordedLearningSeconds', '$legacyEstimatedLearningSeconds'] }
+            : '$periodStudySeconds',
+        },
+      },
       {
         $set: {
           progressPercentage: {
@@ -800,10 +812,15 @@ export const getLearningStudents = async (req, res, next) => {
     }
 
     const sortSpec = {
-      study_desc: { periodStudySeconds: -1, fullName: 1, _id: 1 },
-      study_asc: { periodStudySeconds: 1, fullName: 1, _id: 1 },
-      time_desc: { periodStudySeconds: -1, fullName: 1, _id: 1 },
-      time_asc: { periodStudySeconds: 1, fullName: 1, _id: 1 },
+      // Keep the selected-period time as the primary metric. When students
+      // tie (especially at 0 seconds for "Tuần này"), use the canonical
+      // recorded lifetime total before falling back to the name. Otherwise a
+      // student with hours of recorded study can appear before students with
+      // only a few minutes simply because of alphabetical ordering.
+      study_desc: { periodStudySeconds: -1, allTimeStudySeconds: -1, fullName: 1, _id: 1 },
+      study_asc: { periodStudySeconds: 1, allTimeStudySeconds: 1, fullName: 1, _id: 1 },
+      time_desc: { periodStudySeconds: -1, allTimeStudySeconds: -1, fullName: 1, _id: 1 },
+      time_asc: { periodStudySeconds: 1, allTimeStudySeconds: 1, fullName: 1, _id: 1 },
       name_asc: { fullName: 1, _id: 1 },
       name_desc: { fullName: -1, _id: 1 },
       active_desc: { activityStatus: -1, lastActivityAt: -1, fullName: 1, _id: 1 },
